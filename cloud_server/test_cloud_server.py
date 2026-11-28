@@ -24,7 +24,7 @@ import numpy as np
 
 # Ensure workspace root is in sys.path
 _CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-_WORKSPACE_ROOT = os.path.abspath(os.path.join(_CURRENT_DIR, "..", ".."))
+_WORKSPACE_ROOT = os.path.abspath(os.path.join(_CURRENT_DIR, ".."))
 if _WORKSPACE_ROOT not in sys.path:
     sys.path.insert(0, _WORKSPACE_ROOT)
 
@@ -524,6 +524,41 @@ class TestCloudServerSuite(unittest.TestCase):
             },
         )
         self.assertEqual(resp.status_code, 422)
+
+    def test_sparse_client_uploads_and_gzip_compression(self) -> None:
+        """Verify FastAPI server accepts sparse uploads, aggregates accurately, and compresses large responses via GZip."""
+        for cid in range(1, 5):
+            obs_idx = [0, cid]
+            sp_factors = [[float(cid)] * self.latent_dim, [float(cid * 2)] * self.latent_dim]
+            sp_counts = [10, 5]
+            resp = self.client.post(
+                "/api/v1/fl/upload_factors",
+                json={
+                    "client_id": cid,
+                    "round": 1,
+                    "is_sparse": True,
+                    "num_items": self.num_items,
+                    "observed_indices": obs_idx,
+                    "sparse_item_factors": sp_factors,
+                    "sparse_item_counts": sp_counts,
+                    "num_samples": 15,
+                    "local_loss": 0.4,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+
+        gf_resp = self.client.get(
+            "/api/v1/fl/get_global_factors/1",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(gf_resp.status_code, 200)
+        self.assertEqual(gf_resp.headers.get("content-encoding"), "gzip")
+        gf_data = gf_resp.json()
+        # Duplicate 'factors' alias should be excluded over the wire
+        self.assertNotIn("factors", gf_data)
+        agg_v = np.asarray(gf_data["global_factors"], dtype=np.float32)
+        # Item 0 received 10 interactions from each of clients 1..4 -> mean (1+2+3+4)/4 = 2.5
+        np.testing.assert_allclose(agg_v[0], np.full(self.latent_dim, 2.5), rtol=1e-5)
 
 
 if __name__ == "__main__":

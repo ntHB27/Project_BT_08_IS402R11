@@ -130,6 +130,8 @@ class LocalSimulationOrchestrator:
         poll_timeout: float = 120.0,
         clean_logs: bool = False,
         verbose: bool = False,
+        sparse_upload: bool = False,
+        dp_sigma: float = 0.0,
     ) -> None:
         self.rounds = int(rounds)
         self.clients = int(clients)
@@ -146,11 +148,13 @@ class LocalSimulationOrchestrator:
         self.poll_timeout = float(poll_timeout)
         self.clean_logs = bool(clean_logs)
         self.verbose = bool(verbose)
+        self.sparse_upload = bool(sparse_upload)
+        self.dp_sigma = float(dp_sigma)
 
         # Path resolutions
         self.orchestrator_dir = Path(__file__).resolve().parent
         self.prototype_root = self.orchestrator_dir.parent
-        self.workspace_root = self.prototype_root.parent
+        self.workspace_root = self.prototype_root
 
         self.data_dir = Path(data_dir).resolve() if data_dir else self.prototype_root / "data"
         self.log_dir = Path(log_dir).resolve() if log_dir else self.orchestrator_dir / "logs"
@@ -372,6 +376,10 @@ class LocalSimulationOrchestrator:
                 "--poll_interval", str(self.poll_interval),
                 "--poll_timeout", str(self.poll_timeout),
             ]
+            if self.sparse_upload:
+                cmd.append("--sparse_upload")
+            if self.dp_sigma > 0.0:
+                cmd.extend(["--dp_sigma", str(self.dp_sigma)])
             proc = subprocess.Popen(
                 cmd,
                 stdout=self.log_files[f"client_{cid}"],
@@ -621,6 +629,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--health-timeout", type=float, default=30.0, help="Max seconds to await server /health")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Polling interval in seconds")
     parser.add_argument("--poll-timeout", type=float, default=120.0, help="Client polling timeout in seconds")
+    parser.add_argument("--sparse-upload", action="store_true", help="Enable sparse client uploads (observed items only)")
+    parser.add_argument("--dp-sigma", type=float, default=0.0, help="Differential Privacy Gaussian noise sigma")
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose debug logging")
     return parser.parse_args(argv)
 
@@ -650,6 +660,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         poll_timeout=args.poll_timeout,
         clean_logs=args.clean_logs,
         verbose=args.verbose,
+        sparse_upload=args.sparse_upload,
+        dp_sigma=args.dp_sigma,
     )
     return orc.run()
 

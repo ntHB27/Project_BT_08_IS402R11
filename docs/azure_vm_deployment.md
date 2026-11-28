@@ -289,7 +289,7 @@ Nếu trả về kết quả JSON với `"status": "healthy"`, máy chủ trung 
 Khi máy chủ trung tâm đã chạy trên Azure, 4 client trên các máy tính cục bộ khác nhau sẽ đóng vai trò các thành viên tham gia học liên hiệp.
 
 ### 6.1. Chuẩn bị dữ liệu trên máy trạm Client
-Mỗi máy trạm client cần có mã nguồn `fedlccf_prototype` và tập dữ liệu SQLite tương ứng.
+Mỗi máy trạm client cần có mã nguồn `Project_BT_08_IS402R11` và tập dữ liệu SQLite tương ứng.
 Nếu chưa có, chạy lệnh tiền xử lý trên máy trạm:
 ```bash
 python data/preprocess_data.py

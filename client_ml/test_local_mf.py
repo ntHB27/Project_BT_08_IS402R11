@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 # Ensure workspace root is in sys.path when test script is executed directly
 _CURRENT_DIR = Path(__file__).resolve().parent
-_WORKSPACE_ROOT = _CURRENT_DIR.parent.parent
+_WORKSPACE_ROOT = _CURRENT_DIR.parent
 if str(_WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKSPACE_ROOT))
 
@@ -375,6 +375,70 @@ class TestLocalMatrixFactorization(unittest.TestCase):
         anchored_count = mf.anchor_unobserved_items_to_centroids(missing_indices=[0, 1])
         self.assertEqual(anchored_count, 0)
 
+    def test_differential_privacy_clipping_and_gaussian_noise(self) -> None:
+        """Verify L2 norm clipping and Gaussian DP noise sanitize exported item factors without mutating internal state."""
+        mf = MatrixFactorization(
+            num_users=10,
+            num_items=20,
+            latent_dim=8,
+            dp_clip_norm=0.5,
+            dp_noise_sigma=0.0,
+            random_state=42,
+        )
+        large_v = np.ones((20, 8), dtype=np.float32) * 5.0
+        mf.set_item_factors(large_v)
+        counts = np.zeros(20, dtype=np.uint32)
+        counts[:5] = 10
+        mf.set_interaction_counts(counts)
+
+        clipped_v, _, _, _ = mf.get_upload_payload()
+        row_norms = np.linalg.norm(clipped_v, axis=1)
+        self.assertTrue(np.all(row_norms <= 0.5 + 1e-5))
+        # Internal model weights must remain unclipped
+        self.assertTrue(np.allclose(mf.get_item_factors(), large_v))
+
+        # Enable Gaussian noise and verify noise is injected while preserving privacy invariants
+        mf_noisy = MatrixFactorization(
+            num_users=10,
+            num_items=20,
+            latent_dim=8,
+            dp_clip_norm=1.0,
+            dp_noise_sigma=0.05,
+            random_state=42,
+        )
+        mf_noisy.set_item_factors(np.zeros((20, 8), dtype=np.float32))
+        mf_noisy.set_interaction_counts(counts)
+        noisy_v, _, _, _ = mf_noisy.get_upload_payload()
+        self.assertGreater(float(np.std(noisy_v[:5])), 0.01)
+        # Unobserved rows are not perturbed with unnecessary noise
+        self.assertTrue(np.allclose(noisy_v[5:], 0.0))
+
+    def test_sparse_upload_payload_and_user_community_privacy(self) -> None:
+        """Verify sparse upload transmits only observed items and never leaks private user-community bias."""
+        mf = MatrixFactorization(client_id=4, num_users=20, num_items=50, latent_dim=8, random_state=42)
+        counts = np.zeros(50, dtype=np.uint32)
+        counts[[2, 7, 19]] = [3, 8, 1]
+        mf.set_interaction_counts(counts)
+        mf.set_community_info(
+            community_map={i: i % 3 for i in range(50)},
+            centroids={c: np.ones(8, dtype=np.float32) * c for c in range(3)},
+            activate_anchoring=True,
+        )
+        mf.fit(
+            users=np.array([0, 1, 2], dtype=np.int32),
+            items=np.array([2, 7, 19], dtype=np.int32),
+            ratings=np.array([5.0, 2.0, 4.0], dtype=np.float32),
+            epochs=2,
+        )
+
+        sparse_dict = mf.get_upload_payload_dict(round_num=6, client_id=4, sparse=True)
+        self.assertTrue(sparse_dict["is_sparse"])
+        self.assertEqual(sparse_dict["observed_indices"], [2, 7, 19])
+        self.assertEqual(len(sparse_dict["sparse_item_factors"]), 3)
+        self.assertEqual(sparse_dict["sparse_item_counts"], [3, 8, 1])
+        for forbidden in ("user_factors", "_user_factors", "U", "user_community_bias", "_user_community_bias"):
+            self.assertNotIn(forbidden, sparse_dict)
+
 
 class TestFederatedClientAgent(unittest.TestCase):
     """Test suite for FederatedClientAgent class."""
@@ -462,6 +526,13 @@ class TestFederatedClientAgent(unittest.TestCase):
         self.assertIsNotNone(agent.community_map)
         self.assertIsNotNone(agent.centroids)
         self.assertEqual(len(agent.community_map), 1682)
+
+        eval_metrics = agent.evaluate_local_test()
+        if (self.data_dir / "test.db").exists():
+            self.assertIsNotNone(eval_metrics)
+            self.assertGreater(eval_metrics["rmse"], 0.0)
+            self.assertGreater(eval_metrics["mae"], 0.0)
+            self.assertGreater(eval_metrics["count"], 0)
 
 
 if __name__ == "__main__":

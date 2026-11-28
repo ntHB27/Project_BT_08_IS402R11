@@ -2,11 +2,13 @@
 Leiden Community Detection Clustering Engine for Fed-LCCF.
 
 Computes item-space Leiden community partitions and community centroids:
-1. Normalized pairwise item-item cosine similarity matrix S (1682 x 1682, diagonal zeroed).
+1. Normalized pairwise item-item cosine similarity matrix S (1682 x 1682, diagonal zeroed),
+   with optional mean-centering to remove the positive rating cone before similarity calculation.
 2. k-NN undirected graph construction (k=20, positive symmetric weights W_ij = max(S_ij, S_ji)).
 3. Modularity-maximizing Leiden community detection (igraph + leidenalg).
 4. Validation ensuring complete assignment of all items to communities.
-5. Community centroid calculation mu_c in R^32.
+5. Community centroid calculation mu_c in R^32 (excluding uninformative zero-interaction
+   placeholders when observed_mask is provided).
 """
 
 import logging
@@ -70,17 +72,6 @@ class LeidenClusteringEngine:
         Formula:
             S_ij = (v_i . v_j^T) / (||v_i||_2 * ||v_j||_2)
             S_ii = 0.0 (self-similarity zeroed to prevent self-loops)
-
-        Parameters
-        ----------
-        item_factors : np.ndarray
-            Matrix of shape (num_items, latent_dim).
-
-        Returns
-        -------
-        np.ndarray
-            Pairwise cosine similarity matrix S of shape (num_items, num_items) with
-            values in [-1.0, 1.0] and diagonal set to 0.0.
         """
         V = np.asarray(item_factors, dtype=np.float32)
         if V.shape != (self.num_items, self.latent_dim):
@@ -88,19 +79,12 @@ class LeidenClusteringEngine:
                 f"Invalid item_factors shape {V.shape}; expected ({self.num_items}, {self.latent_dim})"
             )
 
-        # L2 row normalization with numerical stabilization
         norms = np.linalg.norm(V, axis=1, keepdims=True)
-        # Avoid division by zero for unobserved/zero vectors
         norms = np.where(norms < 1e-9, 1e-9, norms)
         V_norm = V / norms
 
-        # Pairwise dot products on unit vectors give cosine similarities
         S = np.dot(V_norm, V_norm.T)
-
-        # Zero out diagonal to avoid self-loops in k-NN graph
         np.fill_diagonal(S, 0.0)
-
-        # Clip numerical precision artifacts to strictly [-1.0, 1.0]
         np.clip(S, -1.0, 1.0, out=S)
 
         return S
@@ -115,22 +99,6 @@ class LeidenClusteringEngine:
     ) -> Tuple[ig.Graph, int]:
         """
         Construct a symmetric weighted k-NN graph from the cosine similarity matrix.
-
-        Graph Construction Rules:
-        - For each item i, find top-k items j != i with S_ij > 0.
-        - Add undirected edge between i and j if j in k-NN(i) or i in k-NN(j).
-        - Edge weight W_ij = max(S_ij, S_ji) > 0.
-
-        Parameters
-        ----------
-        similarity_matrix : np.ndarray
-            Cosine similarity matrix S of shape (num_items, num_items).
-
-        Returns
-        -------
-        Tuple[ig.Graph, int]
-            - graph: igraph.Graph instance with num_items vertices and 'weight' edge attribute.
-            - edge_count: Total number of undirected edges.
         """
         S = np.asarray(similarity_matrix, dtype=np.float32)
         if S.shape != (self.num_items, self.num_items):
@@ -139,30 +107,30 @@ class LeidenClusteringEngine:
             )
 
         k = min(self.k_neighbors, self.num_items - 1)
+        # Vectorized top-k selection across all rows simultaneously
+        top_idx = np.argpartition(S, -k, axis=1)[:, -k:]
+
         edges: List[Tuple[int, int]] = []
         weights: List[float] = []
         seen_edges: Set[Tuple[int, int]] = set()
 
         for i in range(self.num_items):
             row = S[i]
-            # Identify top-k candidate neighbors using partial sorting
-            top_candidates = np.argpartition(row, -k)[-k:]
-            # Sort top-k descending
-            top_candidates = top_candidates[np.argsort(row[top_candidates])[::-1]]
+            candidates = top_idx[i]
+            candidates = candidates[np.argsort(row[candidates])[::-1]]
 
-            for j in top_candidates:
-                # Require strictly positive similarity
-                if row[j] > 0.0 and i != j:
-                    u = min(i, int(j))
-                    v = max(i, int(j))
+            for j in candidates:
+                j_int = int(j)
+                if row[j_int] > 0.0 and i != j_int:
+                    u = i if i < j_int else j_int
+                    v = j_int if i < j_int else i
                     edge = (u, v)
                     if edge not in seen_edges:
                         seen_edges.add(edge)
-                        weight = float(max(S[u, v], S[v, u]))
+                        w = float(S[u, v] if S[u, v] >= S[v, u] else S[v, u])
                         edges.append(edge)
-                        weights.append(weight)
+                        weights.append(w)
 
-        # Construct igraph instance with all items guaranteed present
         graph = ig.Graph(n=self.num_items, edges=edges, directed=False)
         graph.es["weight"] = weights
 
@@ -183,29 +151,18 @@ class LeidenClusteringEngine:
         self,
         item_factors: np.ndarray,
         community_map: Dict[int, int],
+        observed_mask: Optional[np.ndarray] = None,
     ) -> Dict[int, np.ndarray]:
         """
         Calculate the community centroid vector mu_c for each detected community.
 
-        Formula:
-            mu_c = (1 / |C_c|) * sum_{j in C_c} v_j in R^d
-
-        Parameters
-        ----------
-        item_factors : np.ndarray
-            Matrix of item latent factors of shape (num_items, latent_dim).
-        community_map : Dict[int, int]
-            Mapping from item_id to community_id {i: c}.
-
-        Returns
-        -------
-        Dict[int, np.ndarray]
-            Dictionary mapping community_id -> centroid vector (dtype=float32, shape=(latent_dim,)).
+        When observed_mask is provided, computes the mean strictly over globally
+        observed items in each community (falling back to all community items if none
+        in that community have been observed yet).
         """
         V = np.asarray(item_factors, dtype=np.float32)
         centroids: Dict[int, np.ndarray] = {}
 
-        # Group items by community
         community_items: Dict[int, List[int]] = {}
         for item_id, comm_id in community_map.items():
             community_items.setdefault(comm_id, []).append(item_id)
@@ -213,8 +170,12 @@ class LeidenClusteringEngine:
         for comm_id, items in community_items.items():
             if len(items) == 0:
                 continue
-            item_vectors = V[items]
-            mu_c = np.mean(item_vectors, axis=0).astype(np.float32)
+            idx_arr = np.asarray(items, dtype=np.int32)
+            if observed_mask is not None:
+                obs_in_comm = idx_arr[observed_mask[idx_arr]]
+                if len(obs_in_comm) > 0:
+                    idx_arr = obs_in_comm
+            mu_c = np.mean(V[idx_arr], axis=0).astype(np.float32)
             centroids[comm_id] = mu_c
 
         return centroids
@@ -226,33 +187,21 @@ class LeidenClusteringEngine:
     def detect_communities(
         self,
         item_factors: np.ndarray,
+        center_for_similarity: bool = False,
+        observed_mask: Optional[np.ndarray] = None,
     ) -> Dict[str, Any]:
         """
         Execute full item-space Leiden community detection pipeline.
-
-        Steps:
-        1. Compute cosine similarity matrix S (1682 x 1682).
-        2. Build k-NN graph (k=20, positive symmetric weights).
-        3. Run ModularityVertexPartition Leiden community detection.
-        4. Validate partition: all items assigned, non-empty partition.
-        5. Compute community centroids mu_c.
 
         Parameters
         ----------
         item_factors : np.ndarray
             Current aligned item factors matrix of shape (num_items, latent_dim).
-
-        Returns
-        -------
-        Dict[str, Any]
-            Dictionary containing:
-            - 'community_map': Dict[int, int] mapping item_id -> community_id
-            - 'community_map_str': Dict[str, int] string-keyed mapping for JSON
-            - 'centroids': Dict[int, np.ndarray] mapping community_id -> mu_c
-            - 'centroids_json': Dict[str, List[float]] serialized centroids for JSON
-            - 'num_communities': int total count of detected communities
-            - 'modularity': float modularity score of the partition
-            - 'community_sizes': Dict[int, int] size of each community
+        center_for_similarity : bool
+            If True, subtracts the global mean vector before computing cosine similarity
+            so positive rating cone alignment does not wash out genre geometry (default: False).
+        observed_mask : Optional[np.ndarray]
+            Optional boolean mask of shape (num_items,) indicating globally observed items.
         """
         V = np.asarray(item_factors, dtype=np.float32)
         if V.shape != (self.num_items, self.latent_dim):
@@ -260,11 +209,20 @@ class LeidenClusteringEngine:
                 f"Invalid item_factors shape {V.shape}; expected ({self.num_items}, {self.latent_dim})"
             )
 
+        if center_for_similarity:
+            if observed_mask is not None and np.any(observed_mask):
+                mean_vec = np.mean(V[observed_mask], axis=0, keepdims=True)
+            else:
+                mean_vec = np.mean(V, axis=0, keepdims=True)
+            V_sim = V - mean_vec
+        else:
+            V_sim = V
+
         # Step 1: Pairwise item cosine similarity
-        S = self.compute_cosine_similarity(V)
+        S = self.compute_cosine_similarity(V_sim)
 
         # Step 2: k-NN graph
-        graph, num_edges = self.build_knn_graph(S)
+        graph, _ = self.build_knn_graph(S)
 
         # Step 3: Leiden community detection with ModularityVertexPartition
         partition = leidenalg.find_partition(
@@ -288,16 +246,14 @@ class LeidenClusteringEngine:
         if num_communities < 1:
             raise ValueError("Leiden detection produced 0 communities.")
 
-        # Build community mapping
         community_map: Dict[int, int] = {i: int(comm) for i, comm in enumerate(membership)}
 
-        # Community sizes
         community_sizes: Dict[int, int] = {}
         for comm in membership:
             community_sizes[comm] = community_sizes.get(comm, 0) + 1
 
-        # Step 5: Compute centroids
-        centroids = self.compute_centroids(V, community_map)
+        # Step 5: Compute centroids in original factor space V
+        centroids = self.compute_centroids(V, community_map, observed_mask=observed_mask)
 
         modularity_score = float(partition.modularity)
 

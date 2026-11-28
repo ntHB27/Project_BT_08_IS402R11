@@ -3,20 +3,15 @@ Federated Client Agent for Fed-LCCF.
 
 Simulates a local client worker participating in the 20-round Federated Learning protocol:
 1. Loads client-specific SQLite partition ratings via ClientDataLoader.
-2. Manages local MatrixFactorization instance with adaptive L2 regularization.
-3. Coordinates HTTP communication with central FastAPI aggregation server:
-   - Round 1: Pull Round 0 initial global factors (if available) and perform
-     Phase 1 observed items mean initialization for unobserved items.
-   - Rounds 1-20:
-     * Fit local MF for E epochs (default E=5).
-     * Upload local item factors V_k and counts n_k via POST /api/v1/fl/upload_factors.
-     * Poll / await aggregated global factors from GET /api/v1/fl/get_global_factors/{round}.
-     * Update local V_k with global aggregated factors.
-     * When Leiden community structures arrive (Phase 3, post-Round 5), activate
-       centroid anchoring for unobserved items and SGD anchoring penalty.
+2. Manages local MatrixFactorization instance with adaptive L2 regularization,
+   optional Differential Privacy (L2 clipping + Gaussian noise), and Phase 3
+   private user-community affinities.
+3. Coordinates HTTP communication (with Keep-Alive connection pooling, GZip compression,
+   and optional Sparse Upload of observed items only) with the FastAPI server.
 """
 
 import argparse
+import gzip
 import json
 import logging
 from pathlib import Path
@@ -29,7 +24,7 @@ import urllib.request
 
 # Ensure workspace root is in sys.path when script is executed directly
 _CURRENT_DIR = Path(__file__).resolve().parent
-_WORKSPACE_ROOT = _CURRENT_DIR.parent.parent
+_WORKSPACE_ROOT = _CURRENT_DIR.parent
 if str(_WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKSPACE_ROOT))
 
@@ -44,7 +39,6 @@ from client_ml.local_mf import (
 )
 from data.client_data_loader import ClientDataLoader
 
-# Optional requests import with urllib fallback
 try:
     import requests
     HAS_REQUESTS = True
@@ -57,35 +51,6 @@ logger = logging.getLogger("FederatedClientAgent")
 class FederatedClientAgent:
     """
     Autonomous client worker agent for Federated Collaborative Filtering.
-
-    Parameters
-    ----------
-    client_id : int
-        Client identifier (1..4).
-    db_path : Union[str, Path]
-        Path to local client SQLite database (e.g. client_1.db).
-    server_url : str
-        FastAPI server URL (default: http://127.0.0.1:8000).
-    rounds : int
-        Total federated rounds to participate in (default: 20).
-    epochs_per_round : int
-        Local SGD training epochs per communication round (default: 5).
-    learning_rate : float
-        Local SGD learning rate (default: 0.01).
-    latent_dim : int
-        Latent embedding dimension d (default: 32).
-    num_users : int
-        Number of users in global catalog (default: 943).
-    num_items : int
-        Number of items in global catalog (default: 1682).
-    random_state : Optional[int]
-        Random seed for reproducibility.
-    poll_interval : float
-        Polling interval in seconds when awaiting server aggregation (default: 1.0).
-    poll_timeout : float
-        Maximum seconds to wait for server round aggregation before timing out (default: 120.0).
-    http_timeout : float
-        HTTP request timeout in seconds (default: 30.0).
     """
 
     def __init__(
@@ -99,6 +64,9 @@ class FederatedClientAgent:
         latent_dim: int = DEFAULT_LATENT_DIM,
         num_users: int = DEFAULT_NUM_USERS,
         num_items: int = DEFAULT_NUM_ITEMS,
+        sparse_upload: bool = False,
+        dp_clip_norm: Optional[float] = None,
+        dp_noise_sigma: float = 0.0,
         random_state: Optional[int] = 42,
         poll_interval: float = 1.0,
         poll_timeout: float = 120.0,
@@ -113,10 +81,18 @@ class FederatedClientAgent:
         self.latent_dim = int(latent_dim)
         self.num_users = int(num_users)
         self.num_items = int(num_items)
+        self.sparse_upload = bool(sparse_upload)
+        self.dp_clip_norm = dp_clip_norm
+        self.dp_noise_sigma = float(dp_noise_sigma)
         self.random_state = random_state
         self.poll_interval = float(poll_interval)
         self.poll_timeout = float(poll_timeout)
         self.http_timeout = float(http_timeout)
+
+        # Persistent HTTP session for connection reuse & transparent GZip decompression
+        self._session = requests.Session() if HAS_REQUESTS else None
+        if self._session is not None:
+            self._session.headers.update({"Accept-Encoding": "gzip, deflate"})
 
         # Initialize data loader and load partition
         self.loader = ClientDataLoader(self.db_path)
@@ -124,13 +100,15 @@ class FederatedClientAgent:
         self.interaction_counts = self.loader.get_interaction_counts(num_items=self.num_items)
         self.missing_item_ids = self.loader.get_missing_item_ids(num_items=self.num_items)
 
-        # Initialize local Matrix Factorization model with adaptive lambda_k
+        # Initialize local Matrix Factorization model with adaptive lambda_k and optional DP
         self.model = MatrixFactorization(
             num_users=self.num_users,
             num_items=self.num_items,
             latent_dim=self.latent_dim,
             learning_rate=self.learning_rate,
             client_id=self.client_id,
+            dp_clip_norm=self.dp_clip_norm,
+            dp_noise_sigma=self.dp_noise_sigma,
             random_state=self.random_state,
         )
         self.model.set_interaction_counts(self.interaction_counts)
@@ -147,11 +125,11 @@ class FederatedClientAgent:
     # --------------------------------------------------------------------------
 
     def _http_get(self, endpoint: str) -> Tuple[int, Optional[Dict[str, Any]]]:
-        """Perform HTTP GET request with urllib fallback."""
+        """Perform HTTP GET request with Keep-Alive session and GZip support."""
         url = f"{self.server_url}{endpoint}"
-        if HAS_REQUESTS:
+        if self._session is not None:
             try:
-                resp = requests.get(url, timeout=self.http_timeout)
+                resp = self._session.get(url, timeout=self.http_timeout)
                 if resp.status_code == 200:
                     return resp.status_code, resp.json()
                 return resp.status_code, None
@@ -159,13 +137,17 @@ class FederatedClientAgent:
                 logger.debug("requests GET %s failed: %s", url, e)
                 return 0, None
 
-        # Fallback to urllib
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+        )
         try:
             with urllib.request.urlopen(req, timeout=self.http_timeout) as response:
                 status = response.getcode()
-                body = response.read().decode("utf-8")
-                return status, json.loads(body)
+                raw_bytes = response.read()
+                if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                    raw_bytes = gzip.decompress(raw_bytes)
+                return status, json.loads(raw_bytes.decode("utf-8"))
         except urllib.error.HTTPError as e:
             return e.code, None
         except Exception as e:
@@ -173,11 +155,11 @@ class FederatedClientAgent:
             return 0, None
 
     def _http_post(self, endpoint: str, data: Dict[str, Any]) -> Tuple[int, Optional[Dict[str, Any]]]:
-        """Perform HTTP POST request with urllib fallback."""
+        """Perform HTTP POST request with Keep-Alive session."""
         url = f"{self.server_url}{endpoint}"
-        if HAS_REQUESTS:
+        if self._session is not None:
             try:
-                resp = requests.post(url, json=data, timeout=self.http_timeout)
+                resp = self._session.post(url, json=data, timeout=self.http_timeout)
                 if resp.status_code in (200, 201):
                     try:
                         return resp.status_code, resp.json()
@@ -188,7 +170,6 @@ class FederatedClientAgent:
                 logger.debug("requests POST %s failed: %s", url, e)
                 return 0, None
 
-        # Fallback to urllib
         json_bytes = json.dumps(data).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -216,21 +197,7 @@ class FederatedClientAgent:
         round_num: int,
         poll: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """
-        Pull global aggregated factors from the server for round_num.
-
-        Parameters
-        ----------
-        round_num : int
-            Round number to query.
-        poll : bool
-            Whether to poll repeatedly until factors are available or timeout expires.
-
-        Returns
-        -------
-        Optional[Dict[str, Any]]
-            Server response payload containing global factors and community info.
-        """
+        """Pull global aggregated factors from the server for round_num."""
         endpoint = f"/api/v1/fl/get_global_factors/{round_num}?poll=true" if poll else f"/api/v1/fl/get_global_factors/{round_num}"
         start_time = time.time()
 
@@ -255,22 +222,11 @@ class FederatedClientAgent:
             time.sleep(self.poll_interval)
 
     def upload_factors(self, round_num: int) -> bool:
-        """
-        Package local item factor updates and upload to central server.
-
-        Parameters
-        ----------
-        round_num : int
-            Current round number.
-
-        Returns
-        -------
-        bool
-            True if upload was accepted (HTTP 200/201).
-        """
+        """Package local item factor updates (dense or sparse) and upload to server."""
         payload = self.model.get_upload_payload_dict(
             round_num=round_num,
             client_id=self.client_id,
+            sparse=self.sparse_upload,
         )
         endpoint = "/api/v1/fl/upload_factors"
         status, _ = self._http_post(endpoint, payload)
@@ -281,22 +237,9 @@ class FederatedClientAgent:
     # --------------------------------------------------------------------------
 
     def run_round(self, round_num: int) -> Dict[str, Any]:
-        """
-        Execute a single communication round of the federated protocol.
-
-        Parameters
-        ----------
-        round_num : int
-            Current round (1..rounds).
-
-        Returns
-        -------
-        Dict[str, Any]
-            Dictionary containing round metrics and execution timings.
-        """
+        """Execute a single communication round of the federated protocol."""
         round_start = time.time()
 
-        # Step 1: In Round 1, check for Round 0 initial global factors
         if round_num == 1:
             r0_data = self.pull_global_factors(0, poll=False)
             if r0_data is not None:
@@ -305,19 +248,15 @@ class FederatedClientAgent:
                     self.model.set_item_factors(np.asarray(factors, dtype=np.float32))
                     logger.info("Client %d initialized with Round 0 global factors", self.client_id)
 
-            # Phase 1: Initialize unobserved items to the mean of observed items
             self.model.initialize_unobserved_items_mean(interaction_counts=self.interaction_counts)
 
-        # Step 2: Configure Phase 3 centroid anchoring if community info is available
         if self.community_map is not None and self.centroids is not None:
             self.model.set_community_info(
                 community_map=self.community_map,
                 centroids=self.centroids,
                 activate_anchoring=True,
             )
-            self.model.anchor_unobserved_items_to_centroids(missing_indices=self.missing_item_ids)
 
-        # Step 3: Local Matrix Factorization training for E epochs
         t_train_start = time.time()
         losses = self.model.fit(
             users=self.users,
@@ -329,19 +268,21 @@ class FederatedClientAgent:
         train_duration = time.time() - t_train_start
         final_loss = losses[-1] if losses else 0.0
 
-        # Step 4: Upload item factors V_k and counts n_k
         upload_ok = self.upload_factors(round_num=round_num)
         if not upload_ok:
             logger.error("Client %d failed to upload factors for round %d", self.client_id, round_num)
 
-        # Step 5: Await global aggregated factors for round_num
         global_data = self.pull_global_factors(round_num=round_num, poll=True)
         if global_data is not None:
-            factors = global_data.get("global_factors") or global_data.get("factors")
-            if factors is not None:
-                self.model.set_item_factors(np.asarray(factors, dtype=np.float32))
+            # Prefer non-compounding training_factors when transitioning across Phase 3 rounds
+            next_factors = (
+                global_data.get("training_factors")
+                or global_data.get("global_factors")
+                or global_data.get("factors")
+            )
+            if next_factors is not None:
+                self.model.set_item_factors(np.asarray(next_factors, dtype=np.float32))
 
-            # Check if server distributed Phase 2 / Phase 3 Leiden community artifacts
             cmap = global_data.get("community_map")
             cents = global_data.get("centroids")
             if cmap is not None and cents is not None:
@@ -367,34 +308,88 @@ class FederatedClientAgent:
         self.round_history.append(round_stats)
         return round_stats
 
-    def run(self) -> List[Dict[str, Any]]:
-        """
-        Execute the full federated client workflow for all configured rounds.
+    def evaluate_local_test(self) -> Optional[Dict[str, float]]:
+        """Evaluate this client's trained model against its test partition in test.db."""
+        test_db_path = self.db_path.parent / "test.db"
+        if not test_db_path.exists():
+            return None
 
-        Returns
-        -------
-        List[Dict[str, Any]]
-            List of per-round execution statistics.
-        """
+        try:
+            from orchestrator.evaluator import Evaluator
+
+            evaluator = Evaluator(test_db_path=test_db_path, data_dir=self.db_path.parent)
+            indices = evaluator.client_test_indices.get(self.client_id, np.array([], dtype=np.int64))
+            if len(indices) == 0:
+                return None
+
+            u_mat = self.model.get_user_factors_for_testing()
+            v_mat = self.model.get_item_factors()
+            uc_info = self.model.get_user_community_bias_for_testing()
+            uc_bias, item_comm = uc_info if uc_info is not None else (None, None)
+
+            preds = evaluator.predict_client_partition(
+                client_id=self.client_id,
+                user_factors=u_mat,
+                item_factors=v_mat,
+                fallback_mode="item_or_mean",
+                user_community_bias=uc_bias,
+                item_comm_idx=item_comm,
+            )
+            y_true = evaluator.test_ratings[indices]
+            rmse, mae = evaluator.compute_metrics(y_true, preds)
+
+            obs_items = list(evaluator.client_observed_items.get(self.client_id, set()))
+            cold_mask = ~np.isin(evaluator.test_items[indices], obs_items)
+            cold_rmse = evaluator.compute_rmse(y_true[cold_mask], preds[cold_mask]) if np.any(cold_mask) else 0.0
+
+            return {
+                "rmse": float(rmse),
+                "mae": float(mae),
+                "cold_rmse": float(cold_rmse),
+                "count": int(len(indices)),
+            }
+        except Exception as e:
+            logger.debug("Client %d skipped test evaluation: %s", self.client_id, e)
+            return None
+
+    def run(self) -> List[Dict[str, Any]]:
+        """Execute the full federated client workflow for all configured rounds."""
         logger.info(
-            "Starting FederatedClientAgent for Client %d (%d ratings, %d rounds, E=%d)",
+            "Starting FederatedClientAgent for Client %d (%d ratings, %d rounds, E=%d, sparse=%s, dp_sigma=%.4f)",
             self.client_id,
             len(self.ratings),
             self.rounds,
             self.epochs_per_round,
+            self.sparse_upload,
+            self.dp_noise_sigma,
         )
 
-        for r in range(1, self.rounds + 1):
-            stats = self.run_round(r)
-            logger.info(
-                "Client %d [Round %02d/%02d] Loss=%.4f | Train=%.2fs | Total=%.2fs",
-                self.client_id,
-                r,
-                self.rounds,
-                stats["train_loss"],
-                stats["train_duration"],
-                stats["total_duration"],
-            )
+        try:
+            for r in range(1, self.rounds + 1):
+                stats = self.run_round(r)
+                logger.info(
+                    "Client %d [Round %02d/%02d] Loss=%.4f | Train=%.2fs | Total=%.2fs",
+                    self.client_id,
+                    r,
+                    self.rounds,
+                    stats["train_loss"],
+                    stats["train_duration"],
+                    stats["total_duration"],
+                )
+
+            eval_metrics = self.evaluate_local_test()
+            if eval_metrics is not None:
+                logger.info(
+                    "Client %d [FINAL TEST EVAL] RMSE=%.4f | MAE=%.4f | Cold-Start RMSE=%.4f (n=%d ratings)",
+                    self.client_id,
+                    eval_metrics["rmse"],
+                    eval_metrics["mae"],
+                    eval_metrics["cold_rmse"],
+                    eval_metrics["count"],
+                )
+        finally:
+            if self._session is not None:
+                self._session.close()
 
         return self.round_history
 
@@ -409,6 +404,9 @@ def parse_args(args=None) -> argparse.Namespace:
     parser.add_argument("--epochs_per_round", "--epochs-per-round", dest="epochs_per_round", type=int, default=5, help="Local SGD epochs per round")
     parser.add_argument("--lr", type=float, default=0.01, help="SGD learning rate")
     parser.add_argument("--latent_dim", "--latent-dim", dest="latent_dim", type=int, default=32, help="Latent factor dimension d")
+    parser.add_argument("--sparse_upload", "--sparse-upload", dest="sparse_upload", action="store_true", help="Upload only observed item rows")
+    parser.add_argument("--dp_sigma", "--dp-sigma", dest="dp_sigma", type=float, default=0.0, help="Differential Privacy Gaussian noise sigma")
+    parser.add_argument("--dp_clip_norm", "--dp-clip-norm", dest="dp_clip_norm", type=float, default=None, help="Differential Privacy L2 clipping norm")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--poll_interval", "--poll-interval", dest="poll_interval", type=float, default=1.0, help="Polling interval in seconds")
     parser.add_argument("--poll_timeout", "--poll-timeout", dest="poll_timeout", type=float, default=120.0, help="Polling timeout in seconds")
@@ -427,6 +425,9 @@ def main() -> None:
         epochs_per_round=args.epochs_per_round,
         learning_rate=args.lr,
         latent_dim=args.latent_dim,
+        sparse_upload=args.sparse_upload,
+        dp_clip_norm=args.dp_clip_norm,
+        dp_noise_sigma=args.dp_sigma,
         random_state=args.seed,
         poll_interval=args.poll_interval,
         poll_timeout=args.poll_timeout,

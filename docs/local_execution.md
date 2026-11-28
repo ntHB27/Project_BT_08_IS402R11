@@ -206,7 +206,6 @@ Docker Compose cho phép cô lập hoàn toàn môi trường chạy vào các c
 Tại thư mục `` (nơi chứa file `docker-compose.yml`):
 
 ```bash
-cd fedlccf_prototype
 
 # Xây dựng image fedlccf:latest
 docker compose build

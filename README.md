@@ -108,7 +108,6 @@ cd FedLCCF
 ### Cách 2: Chạy bằng Docker Desktop
 
 ```bash
-cd fedlccf_prototype
 docker compose --profile full up --build
 ```
 
