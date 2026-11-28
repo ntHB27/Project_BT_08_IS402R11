@@ -293,7 +293,8 @@ def print_report(rep: Dict[str, Any]) -> None:
     print(f"  Fed-LCCF {f['rounds']} rounds (in-process, 1 epoch/round): {f['seconds']} s, global RMSE {f['global_rmse']}")
 
 
-def compare(paths: List[str], out_png: Path) -> None:
+def compare(paths: List[str], out_png: Path, out_md: Optional[Path] = None) -> None:
+    """Combine result JSON files (e.g. laptop vs Azure VM) into a table, a Markdown file and a 3x3 chart."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -301,45 +302,77 @@ def compare(paths: List[str], out_png: Path) -> None:
 
     reps = [json.loads(Path(p).read_text()) for p in paths]
     labels = [r["machine"]["label"] for r in reps]
+
+    def storage(fmt_prefix: str, key: str) -> Callable[[Dict[str, Any]], float]:
+        return lambda r: next(s for s in r["storage"] if s["format"].startswith(fmt_prefix))[key]
+
+    def download(gz: bool) -> Callable[[Dict[str, Any]], Optional[float]]:
+        return lambda r: next((d["ms_median"] for d in (r.get("network") or {}).get("downloads", []) if d["gzip"] == gz), None)
+
+    # (group, Vietnamese title, unit, extractor)
     rows = [
-        ("SQLite -> arrays, Client 1 (ms)", lambda r: r["access"][0]["sqlite_to_arrays_ms"]),
-        ("SQLite -> CSR, Client 1 (ms)", lambda r: r["access"][0]["sqlite_to_csr_ms"]),
-        ("Read SQLite, Client 1 (ms)", lambda r: next(s for s in r["storage"] if s["format"].startswith("SQLite"))["read_ms"]),
-        ("Read CSV, Client 1 (ms)", lambda r: next(s for s in r["storage"] if s["format"] == "CSV")["read_ms"]),
-        ("Encode V dense JSON+gzip (ms)", lambda r: next(p for p in r["payload"] if p["client"] == 1 and p["format"] == "Dense JSON + gzip")["encode_ms"]),
-        ("Local round Client 1 (ms)", lambda r: r["compute"]["local_round"][0]["local_round_5_epochs_ms"]),
-        ("Fed-LCCF 20 rounds (s)", lambda r: r["compute"]["fed_lccf_full_run"]["seconds"]),
-        ("/health latency median (ms)", lambda r: (r.get("network") or {}).get("health_ms_median")),
-        ("Download V gzip (ms)", lambda r: next((d["ms_median"] for d in (r.get("network") or {}).get("downloads", []) if d["gzip"]), None)),
+        ("Đọc ghi dữ liệu", "Đọc SQLite (Rạp 1)", "ms", storage("SQLite", "read_ms")),
+        ("Đọc ghi dữ liệu", "Ghi SQLite (Rạp 1)", "ms", storage("SQLite", "write_ms")),
+        ("Đọc ghi dữ liệu", "SQLite → ma trận CSR (Rạp 1)", "ms", lambda r: r["access"][0]["sqlite_to_csr_ms"]),
+        ("Tính toán", "Train 1 round Rạp 1 (5 epoch)", "ms", lambda r: r["compute"]["local_round"][0]["local_round_5_epochs_ms"]),
+        ("Tính toán", "Fed-LCCF 20 round", "s", lambda r: r["compute"]["fed_lccf_full_run"]["seconds"]),
+        ("Tính toán", "Nén V bằng gzip", "ms", lambda r: next(p for p in r["payload"] if p["client"] == 1 and p["format"] == "Dense JSON + gzip")["encode_ms"]),
+        ("Mạng", "Độ trễ /health (trung vị)", "ms", lambda r: (r.get("network") or {}).get("health_ms_median")),
+        ("Mạng", "Tải V không nén", "ms", download(False)),
+        ("Mạng", "Tải V có gzip", "ms", download(True)),
     ]
-    print(f"\n{'metric':34s} " + " ".join(f"{lab:>14s}" for lab in labels))
+
     table = []
-    for name, fn in rows:
+    for group, name, unit, fn in rows:
         vals = []
         for r in reps:
             try:
                 vals.append(fn(r))
             except Exception:
                 vals.append(None)
-        table.append((name, vals))
-        print(f"{name:34s} " + " ".join(f"{(v if v is not None else '-'):>14}" for v in vals))
+        table.append((group, name, unit, vals))
+
+    print(f"\n{'metric':40s} " + " ".join(f"{lab:>14s}" for lab in labels))
+    for group, name, unit, vals in table:
+        print(f"{name + ' (' + unit + ')':40s} " + " ".join(f"{(v if v is not None else '-'):>14}" for v in vals))
     for r in reps:
         m = r["machine"]
         print(f"  {m['label']}: {m['os']} {m['machine']}, {m['cpu_count']} CPU, Python {m['python']}")
 
-    plotted = [(n, v) for n, v in table if all(x is not None for x in v)]
-    fig, axes = plt.subplots(1, len(plotted), figsize=(2.3 * len(plotted), 3.6), dpi=150)
+    if out_md is not None:
+        lines = ["| Nhóm | Phép đo | " + " | ".join(labels) + " |", "|---|---|" + "---:|" * len(labels)]
+        for group, name, unit, vals in table:
+            lines.append(f"| {group} | {name} ({unit}) | " + " | ".join("-" if v is None else f"{v:g}" for v in vals) + " |")
+        lines.append("")
+        for r in reps:
+            m = r["machine"]
+            lines.append(f"- **{m['label']}**: {m['os']}, {m['machine']}, {m['cpu_count']} CPU, Python {m['python']}, đo lúc {m['time']}")
+        out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"Saved {out_md}")
+
+    plotted = [t for t in table if all(x is not None for x in t[3])]
+    ncols = 3
+    nrows = (len(plotted) + ncols - 1) // ncols
+    fig, axes = plt.subplots(nrows, ncols, figsize=(11, 3.1 * nrows), dpi=150)
     colors = ["#1f5fa8", "#d9822b", "#2e7d4f", "#7b3fa0"]
-    for ax, (name, vals) in zip(np.atleast_1d(axes), plotted):
-        ax.bar(range(len(vals)), vals, color=colors[: len(vals)])
-        ax.set_xticks(range(len(vals)), labels, rotation=20, fontsize=7)
-        ax.set_title(name, fontsize=7)
-        ax.tick_params(axis="y", labelsize=7)
-        for x, v in enumerate(vals):
-            ax.text(x, v, f"{v:g}", ha="center", va="bottom", fontsize=6)
+    flat = np.atleast_1d(axes).ravel()
+    for ax, (group, name, unit, vals) in zip(flat, plotted):
+        bars = ax.bar(range(len(vals)), vals, color=colors[: len(vals)], width=0.6)
+        ax.set_xticks(range(len(vals)), labels, fontsize=9)
+        ax.set_title(f"{group}: {name}", fontsize=9)
+        ax.set_ylabel(unit, fontsize=8)
+        ax.tick_params(axis="y", labelsize=8)
+        ax.margins(y=0.18)
+        ax.grid(axis="y", alpha=0.3)
+        for b, v in zip(bars, vals):
+            ax.text(b.get_x() + b.get_width() / 2, v, f"{v:g}", ha="center", va="bottom", fontsize=8)
+    for ax in flat[len(plotted):]:
+        ax.axis("off")
+    fig.suptitle("So sánh " + " và ".join(labels) + " (thấp hơn = nhanh hơn)", fontsize=11)
     fig.tight_layout()
     fig.savefig(out_png)
-    print(f"\nSaved {out_png}")
+    plt.close(fig)
+    print(f"Saved {out_png}")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -351,10 +384,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--output", type=str, default=None, help="JSON output (default io_benchmark_<label>.json)")
     p.add_argument("--compare", nargs="+", default=None, help="Compare several result JSON files")
     p.add_argument("--compare-plot", type=str, default=str(_ROOT / "io_benchmark_compare.png"))
+    p.add_argument("--compare-md", type=str, default=str(_ROOT / "io_benchmark_compare.md"))
     args = p.parse_args(argv)
 
     if args.compare:
-        compare(args.compare, Path(args.compare_plot))
+        compare(args.compare, Path(args.compare_plot), Path(args.compare_md))
         return 0
 
     rep: Dict[str, Any] = {"machine": machine_info(args.label)}
