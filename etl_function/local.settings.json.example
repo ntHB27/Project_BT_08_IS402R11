@@ -1,0 +1,8 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "ETL_STORAGE_CONNECTION": "<connection string of the storage account with raw/ and processed/>"
+  }
+}

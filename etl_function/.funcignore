@@ -1,0 +1,5 @@
+__pycache__/
+.venv/
+local.settings.json
+local.settings.json.example
+*.meta.json

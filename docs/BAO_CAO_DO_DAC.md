@@ -1,6 +1,6 @@
 # Đo đạc hiệu năng đọc ghi, truyền tải và tính toán
 
-> Phục vụ rubric **1.3** (so sánh tốc độ máy chủ truyền thống và cloud), **3.1** (tốc độ đọc ghi), **3.3** (độ trễ khi đặt server ở region khác, mục 9), **3.4** (giải pháp tối ưu lưu trữ và tốc độ đọc ghi).
+> Phục vụ rubric **1.3** (so sánh tốc độ máy chủ truyền thống và cloud), **3.1** (tốc độ đọc ghi), **3.2** (ETL tự động, mục 10), **3.3** (độ trễ khi đặt server ở region khác, mục 9), **3.4** (giải pháp tối ưu lưu trữ và tốc độ đọc ghi).
 > Toàn bộ số liệu trong mục này sinh ra từ script [`orchestrator/io_benchmark.py`](../orchestrator/io_benchmark.py) và có thể chạy lại bằng các lệnh ở mục 4. Kết quả thô: [`io_benchmark_laptop.json`](../io_benchmark_laptop.json), [`io_benchmark_azure-vm.json`](../io_benchmark_azure-vm.json).
 
 ---
@@ -15,6 +15,7 @@
 | Gọi server trên cloud nhanh hay chậm, nén gzip có giúp ích không? | 3.1 | [4] Mạng |
 | Cùng một công việc, laptop hay Azure VM chạy nhanh hơn? | 1.3 | [5] Tính toán |
 | Đặt server ở region xa hơn thì hệ thống chậm đi bao nhiêu? | 3.3 | Mục 9 (script riêng) |
+| Thu thập và tiền xử lý dữ liệu có chạy tự động trên cloud được không? | 3.2 | Mục 10 (Azure Function) |
 
 ---
 
@@ -320,4 +321,148 @@ Số liệu gốc: [`region_latency.json`](../region_latency.json), đo ngày 28
 - Thời gian mỗi round còn gồm thời gian **chờ đồng bộ** (server đợi đủ 4 rạp) và **chu kỳ hỏi lại** của client (`poll_interval` 1 s), nên `Total − Train` lớn hơn thời gian truyền thuần. Phần chờ này giống nhau ở hai region nên vẫn so sánh được.
 - Cả 4 rạp chạy trên cùng một laptop, chung một đường mạng. Trong thực tế mỗi rạp có đường truyền riêng.
 - Kết quả phụ thuộc mạng tại thời điểm đo. Hai region được đo liền nhau để giảm ảnh hưởng này.
+
+---
+
+## 10. ETL tự động trên Azure — rubric 3.2
+
+### 10.1. Bài toán
+
+Trước đây dữ liệu cho 4 rạp được chuẩn bị **bằng tay**: tải MovieLens 100K về máy, chạy `python -m data.preprocess_data`, rồi copy các file SQLite cho từng rạp. Mục này tự động hóa toàn bộ quy trình đó trên Azure theo mô hình **ETL**:
+
+| Bước | Làm gì | Trước đây | Bây giờ |
+|---|---|---|---|
+| **E**xtract | Lấy dữ liệu thô | Tải tay | Function tự tải từ nguồn (GroupLens) theo lịch |
+| **T**ransform | Đánh số lại, chia 80/20, chia Non-IID cho 4 rạp, tạo SQLite | Gõ lệnh trên máy | Function tự chạy `preprocess_data.run_pipeline` |
+| **L**oad | Lưu kết quả để các rạp dùng | Copy tay | Ghi vào Azure Blob Storage `processed/` |
+
+### 10.2. Kiến trúc
+
+```
+ ⏰ etl_collect (Timer, 02:00 UTC hằng ngày)      👤 upload tay (Portal / CLI)
+        │ tải ml-100k.zip từ GroupLens                    │
+        ▼                                                 ▼
+ ┌─────────────── Azure Blob Storage (PaaS) ───────────────────────────────┐
+ │  raw/ml-100k.zip   (metadata: sha256, nguồn, thời điểm tải)              │
+ └────────┬────────────────────────────────────────────────────────────────┘
+          │  có file mới / file thay đổi?  ← ⏰ etl_sweep (Timer, mỗi 10 phút)
+          ▼
+ ┌─────────────── Azure Function App (FaaS, Flex Consumption) ─────────────┐
+ │  transform_load(): giải nén → run_pipeline() → 4 DB rạp + test + mapping │
+ └────────┬────────────────────────────────────────────────────────────────┘
+          ▼
+ ┌─────────────── Azure Blob Storage ──────────────────────────────────────┐
+ │  processed/client_1..4.db, test.db, test.csv, item_mapping.json,         │
+ │           manifest.json (thời gian từng bước, số dòng, sha256 từng file)  │
+ └─────────────────────────────────────────────────────────────────────────┘
+ 🌐 etl_run    (HTTP, có key): chạy ETL ngay, trả kết quả JSON
+ 🌐 etl_status (HTTP, có key): trả manifest.json của lần chạy gần nhất
+```
+
+| Thành phần Azure | Tên | Loại dịch vụ | Vai trò |
+|---|---|---|---|
+| Storage Account | `fedlccfetl…`, East Asia, Standard LRS | **PaaS** | Lưu dữ liệu thô (`raw`) và dữ liệu đã xử lý (`processed`) |
+| Function App | `fedlccf-etl-1502`, East Asia, **Flex Consumption**, Python 3.12, Linux | **FaaS** | Chạy ETL theo lịch hoặc theo yêu cầu, chỉ tính tiền khi chạy |
+
+**Không dùng Event Grid / Blob trigger:** tài khoản của nhóm chỉ có quyền trong Resource Group, không đăng ký được dịch vụ Event Grid ở cấp subscription. Hàm `etl_sweep` quét `raw/` mỗi 10 phút thay cho Blob trigger, kết quả tương đương (độ trễ tối đa 10 phút).
+
+### 10.3. Code
+
+Thư mục [`etl_function/`](../etl_function):
+
+| File | Vai trò |
+|---|---|
+| [`etl_core.py`](../etl_function/etl_core.py) | Logic ETL, **không phụ thuộc nơi lưu**: chạy được với Blob trên Azure và với thư mục trên máy (để kiểm thử) |
+| [`function_app.py`](../etl_function/function_app.py) | 4 Azure Function và lớp `BlobStore` đọc/ghi Blob Storage |
+| `requirements.txt`, `host.json` | Thư viện (cùng phiên bản với dự án) và cấu hình Function (timeout 10 phút) |
+| `prepare.sh` | Copy `data/preprocess_data.py` vào gói deploy, nên **không viết lại** logic tiền xử lý |
+
+Logic chính (`etl_core.py`):
+
+```python
+def run_etl(store, source_url=SOURCE_URL, force=False):
+    """Full E -> T -> L. Transform+Load only runs when the raw archive changed (or force)."""
+    ext = extract(store, source_url, force=force)          # E: tải nguồn, bỏ qua nếu sha256 không đổi
+    if force or needs_processing(store):                   # so sha256 của raw/ với manifest.json
+        return {"extract": ext, "transform_load": transform_load(store)}   # T + L
+    return {"extract": ext, "transform_load": "skipped (processed/ already up to date)"}
+
+def transform_load(store, raw_name=RAW_BLOB, seed=42):
+    archive = store.get(RAW_CONTAINER, raw_name)
+    ...  # giải nén vào thư mục tạm
+    run_pipeline(raw_dir=raw_dirs[0], output_dir=tmp / "out", seed=seed)   # dùng lại data/preprocess_data.py
+    for name in OUTPUT_FILES:                                              # ghi từng file + sha256 + số dòng
+        store.put(PROCESSED_CONTAINER, name, data, {"sha256": ..., "source_sha256": digest})
+    store.put(PROCESSED_CONTAINER, "manifest.json", ...)                   # nhật ký lần chạy
+```
+
+Các trigger (`function_app.py`):
+
+```python
+@app.timer_trigger(arg_name="timer", schedule="0 0 2 * * *")      # E+T+L hằng ngày
+def etl_collect(timer): etl_core.run_etl(BlobStore(), ...)
+
+@app.timer_trigger(arg_name="timer", schedule="0 */10 * * * *")   # phát hiện file upload tay
+def etl_sweep(timer):
+    store = BlobStore()
+    if etl_core.needs_processing(store):
+        etl_core.transform_load(store)
+
+@app.route(route="etl/run", auth_level=func.AuthLevel.FUNCTION)  # chạy ngay khi cần (demo)
+def etl_run(req): ...
+```
+
+**Tính idempotent:** mỗi file thô được gắn mã băm SHA-256. Nếu nguồn không đổi, bước Extract không ghi lại, và Transform không chạy lại. Nhờ vậy timer chạy hằng ngày hay 10 phút một lần cũng không tốn tài nguyên khi không có dữ liệu mới.
+
+### 10.4. Dựng trên Azure Portal
+
+1. **Storage Account:** *Storage accounts → Create*, Resource Group `Fedlccf_group`, East Asia, Standard, LRS. Tạo 2 container *Private*: `raw` và `processed`.
+2. **Function App:** *Function App → Create → Flex Consumption*, Python 3.12, East Asia, chọn Storage Account ở bước 1, xác thực storage bằng *Secrets*.
+3. **Deploy code:** chạy `etl_function/prepare.sh`, rồi trong VS Code (extension *Azure Functions*) chuột phải Function App → *Deploy to Function App* → thư mục `etl_function`. Azure tự cài thư viện từ `requirements.txt`. Repo đã có sẵn `.vscode/settings.json` (`deploySubpath: etl_function`).
+4. **Chạy lần đầu:** *Function App → etl_run → Get function URL* → mở URL trong trình duyệt.
+
+Có thể chạy thử ETL trên máy, không cần Azure, với thư mục thay cho Blob:
+
+```bash
+python -m etl_function.etl_core --local-root /tmp/etl     # lần 1: tải + xử lý; lần 2: bỏ qua vì không đổi
+```
+
+### 10.5. Kết quả
+
+Lần chạy đầu trên Azure (gọi `etl_run`, ngày 28/11/2026, Function App Flex Consumption 2048 MB, East Asia):
+
+| Bước | Thời gian | Kết quả |
+|---|---:|---|
+| Extract: tải `ml-100k.zip` từ GroupLens vào `raw/` | 2.92 s | 4.924.029 byte, sha256 `50d2a982…` |
+| Transform: `run_pipeline` | 5.19 s | 80/20 split, chia 4 rạp, tạo SQLite có index |
+| Load: ghi 7 file vào `processed/` | 0.25 s | Xem bảng dưới |
+| **Tổng Transform + Load** | **5.80 s** | – |
+
+| File trong `processed/` | Số dòng | Dung lượng |
+|---|---:|---:|
+| `client_1.db` | 36.000 | 2.428.928 B |
+| `client_2.db` | 24.000 | 1.613.824 B |
+| `client_3.db` | 14.400 | 974.848 B |
+| `client_4.db` | 5.600 | 401.408 B |
+| `test.db` | 20.000 | 1.347.584 B |
+| `test.csv` | 20.000 | 435.556 B |
+| `item_mapping.json` | 1.682 phim | 278.173 B |
+
+Lần chạy thử trên laptop (chế độ thư mục): lần 1 tải 2.48 s + xử lý 2.63 s; **lần 2 bỏ qua cả hai bước** vì dữ liệu nguồn không đổi.
+
+**Đối chiếu với dữ liệu đang dùng:** `test.csv` và `item_mapping.json` do ETL trên Azure tạo ra có SHA-256 **trùng khớp** với file trong repo. Các file `.db` có **cùng kích thước từng byte** với file trong repo (mã băm file SQLite khác nhau do header lưu thông tin riêng của mỗi lần tạo). Khi chạy pipeline trên macOS, cách chia khách cho 4 rạp hơi khác (ví dụ Rạp 1 có 314 thay vì 313 khách, tổng số đánh giá không đổi): bước chia Non-IID dùng bộ giải tối ưu MILP của SciPy, và lời giải có thể khác nhau giữa các nền tảng. Chạy ETL cố định trên cloud (Linux) giúp **kết quả nhất quán** cho mọi lần chạy.
+
+### 10.6. Phân tích
+
+- **Tự động hoàn toàn:** không ai phải gõ lệnh. Nguồn mới thì `etl_collect` tự lấy; có người upload file thô vào `raw/` thì `etl_sweep` tự xử lý trong vòng 10 phút.
+- **Chi phí gần như bằng 0:** Flex Consumption chỉ tính tiền trong khoảng 6 giây mỗi lần xử lý. Storage vài MB. Không cần VM chạy liên tục cho việc này.
+- **Đủ 3 mô hình dịch vụ cho rubric 1.4:** **IaaS** (VM chạy server federated), **PaaS** (Blob Storage), **FaaS** (Azure Functions).
+- **Bảo mật:** HTTP trigger yêu cầu function key. Container `raw` và `processed` để *Private*, không truy cập công khai.
+
+### 10.7. Hạn chế
+
+- **ETL ở đây là bước chuẩn bị dữ liệu cho mô phỏng:** một bộ dữ liệu chung được chia cho 4 rạp. Trong hệ thống thật, mỗi rạp đã sẵn có dữ liệu khách của mình và nên chạy ETL **trên storage riêng của rạp**. Dữ liệu khách không được tập trung về một nơi, đúng với mục tiêu bảo mật của đề.
+- **Gói Azure for Students hạn chế quyền:** phải nhờ chủ subscription đăng ký `Microsoft.Web` và `Microsoft.App` mới tạo được Function App. **Application Insights không hỗ trợ** nên không có biểu đồ giám sát; kết quả được ghi vào `manifest.json` và xem qua `etl_status`.
+- **Không có Blob trigger thời gian thực** (cần Event Grid ở cấp subscription). Dùng timer quét 10 phút thay thế.
+- MovieLens 100K là dữ liệu tĩnh nên `etl_collect` chỉ thật sự xử lý ở lần đầu. Cơ chế này phát huy tác dụng khi nguồn được cập nhật thường xuyên, ví dụ log bán vé hằng ngày.
 
