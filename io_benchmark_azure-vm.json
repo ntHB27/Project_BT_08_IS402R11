@@ -8,7 +8,7 @@
     "cpu_count": 2,
     "python": "3.12.3",
     "numpy": "2.5.3",
-    "time": "2026-11-28 07:46:23"
+    "time": "2026-11-28 16:08:24"
   },
   "storage": [
     {
@@ -16,31 +16,31 @@
       "format": "SQLite (+index)",
       "rows": 36000,
       "bytes": 1069056,
-      "write_ms": 97.558,
-      "read_ms": 22.506
+      "write_ms": 96.245,
+      "read_ms": 24.244
     },
     {
       "client": 1,
       "format": "CSV",
       "rows": 36000,
       "bytes": 783887,
-      "write_ms": 59.766,
-      "read_ms": 6.29
+      "write_ms": 60.734,
+      "read_ms": 6.302
     },
     {
       "client": 1,
       "format": "JSON",
       "rows": 36000,
       "bytes": 2619854,
-      "write_ms": 71.698,
-      "read_ms": 26.18
+      "write_ms": 70.296,
+      "read_ms": 25.49
     },
     {
       "client": 1,
       "format": "NPZ (columns, compressed)",
       "rows": 36000,
       "bytes": 126877,
-      "write_ms": 30.813,
+      "write_ms": 30.559,
       "read_ms": 0.463
     },
     {
@@ -48,8 +48,8 @@
       "format": "CSR sparse (.npz)",
       "rows": 36000,
       "bytes": 63698,
-      "write_ms": 17.908,
-      "read_ms": 1.427
+      "write_ms": 17.887,
+      "read_ms": 1.397
     }
   ],
   "access": [
@@ -57,8 +57,8 @@
       "client": 1,
       "ratings": 36000,
       "db_bytes": 2428928,
-      "sqlite_to_arrays_ms": 28.673,
-      "sqlite_to_csr_ms": 30.143,
+      "sqlite_to_arrays_ms": 30.619,
+      "sqlite_to_csr_ms": 32.488,
       "csr_memory_bytes": 291776,
       "dense_memory_bytes": 6344504,
       "density_pct": 2.27
@@ -67,8 +67,8 @@
       "client": 2,
       "ratings": 24000,
       "db_bytes": 1613824,
-      "sqlite_to_arrays_ms": 19.308,
-      "sqlite_to_csr_ms": 20.113,
+      "sqlite_to_arrays_ms": 21.313,
+      "sqlite_to_csr_ms": 22.331,
       "csr_memory_bytes": 195776,
       "dense_memory_bytes": 6344504,
       "density_pct": 1.513
@@ -77,8 +77,8 @@
       "client": 3,
       "ratings": 14400,
       "db_bytes": 974848,
-      "sqlite_to_arrays_ms": 11.558,
-      "sqlite_to_csr_ms": 12.2,
+      "sqlite_to_arrays_ms": 12.288,
+      "sqlite_to_csr_ms": 12.822,
       "csr_memory_bytes": 118976,
       "dense_memory_bytes": 6344504,
       "density_pct": 0.908
@@ -87,8 +87,8 @@
       "client": 4,
       "ratings": 5600,
       "db_bytes": 401408,
-      "sqlite_to_arrays_ms": 4.678,
-      "sqlite_to_csr_ms": 5.041,
+      "sqlite_to_arrays_ms": 4.674,
+      "sqlite_to_csr_ms": 5.053,
       "csr_memory_bytes": 48576,
       "dense_memory_bytes": 6344504,
       "density_pct": 0.353
@@ -99,148 +99,148 @@
       "client": 1,
       "format": "Dense JSON",
       "bytes": 1225539,
-      "encode_ms": 25.297,
-      "decode_ms": 14.309,
+      "encode_ms": 25.425,
+      "decode_ms": 14.19,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Dense JSON + gzip",
       "bytes": 505736,
-      "encode_ms": 187.985,
-      "decode_ms": 18.562,
+      "encode_ms": 188.172,
+      "decode_ms": 18.288,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Sparse JSON",
       "bytes": 1154472,
-      "encode_ms": 23.79,
-      "decode_ms": 13.424,
+      "encode_ms": 23.705,
+      "decode_ms": 13.632,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Sparse JSON + gzip",
       "bytes": 476872,
-      "encode_ms": 177.327,
-      "decode_ms": 17.258,
+      "encode_ms": 177.256,
+      "decode_ms": 17.475,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Binary float32 (.npy)",
       "bytes": 215424,
-      "encode_ms": 0.023,
-      "decode_ms": 0.065,
+      "encode_ms": 0.021,
+      "decode_ms": 0.068,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Binary float16 (.npy)",
       "bytes": 107776,
-      "encode_ms": 0.186,
-      "decode_ms": 0.048,
+      "encode_ms": 0.188,
+      "decode_ms": 0.047,
       "observed_items": 1573
     },
     {
       "client": 4,
       "format": "Dense JSON",
       "bytes": 1227004,
-      "encode_ms": 25.573,
-      "decode_ms": 14.213,
+      "encode_ms": 25.578,
+      "decode_ms": 14.254,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Dense JSON + gzip",
       "bytes": 504837,
-      "encode_ms": 189.119,
-      "decode_ms": 18.279,
+      "encode_ms": 188.554,
+      "decode_ms": 18.343,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Sparse JSON",
       "bytes": 595857,
-      "encode_ms": 12.387,
-      "decode_ms": 6.851,
+      "encode_ms": 12.398,
+      "decode_ms": 6.827,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Sparse JSON + gzip",
       "bytes": 246204,
-      "encode_ms": 90.41,
-      "decode_ms": 8.895,
+      "encode_ms": 90.205,
+      "decode_ms": 8.86,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Binary float32 (.npy)",
       "bytes": 215424,
-      "encode_ms": 0.037,
-      "decode_ms": 0.054,
+      "encode_ms": 0.02,
+      "decode_ms": 0.056,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Binary float16 (.npy)",
       "bytes": 107776,
-      "encode_ms": 0.182,
-      "decode_ms": 0.041,
+      "encode_ms": 0.181,
+      "decode_ms": 0.043,
       "observed_items": 811
     }
   ],
   "network": {
     "server": "http://localhost:8000",
-    "health_ms_median": 0.6,
-    "health_ms_p95": 0.65,
-    "health_ms_min": 0.57,
+    "health_ms_median": 0.61,
+    "health_ms_p95": 0.66,
+    "health_ms_min": 0.58,
     "downloads": [
       {
         "what": "GET global V (round 0)",
         "gzip": false,
         "wire_bytes": 1102313,
         "body_bytes": 1102313,
-        "ms_median": 5.93
+        "ms_median": 6.31
       },
       {
         "what": "GET global V (round 0)",
         "gzip": true,
         "wire_bytes": 493214,
         "body_bytes": 1102313,
-        "ms_median": 165.45
+        "ms_median": 165.72
       }
     ],
-    "recommend_api_ms_median": 0.93
+    "recommend_api_ms_median": 1.01
   },
   "compute": {
     "local_round": [
       {
         "client": 1,
         "ratings": 36000,
-        "local_round_5_epochs_ms": 297.896
+        "local_round_5_epochs_ms": 309.686
       },
       {
         "client": 2,
         "ratings": 24000,
-        "local_round_5_epochs_ms": 196.2
+        "local_round_5_epochs_ms": 194.89
       },
       {
         "client": 3,
         "ratings": 14400,
-        "local_round_5_epochs_ms": 117.323
+        "local_round_5_epochs_ms": 117.844
       },
       {
         "client": 4,
         "ratings": 5600,
-        "local_round_5_epochs_ms": 47.31
+        "local_round_5_epochs_ms": 47.174
       }
     ],
     "fed_lccf_full_run": {
       "rounds": 20,
-      "seconds": 4.37,
+      "seconds": 4.411,
       "global_rmse": 0.9266
     }
   }

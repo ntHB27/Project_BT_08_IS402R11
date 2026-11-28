@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import sqlite3
+import ssl
 import tempfile
 import time
 import urllib.request
@@ -26,6 +27,12 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional, Protocol
+
+try:
+    import certifi
+    _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except ImportError:
+    _SSL_CTX = ssl.create_default_context()
 
 try:  # deployed package: preprocess_data.py is copied next to this file by prepare.sh
     from preprocess_data import run_pipeline
@@ -88,7 +95,7 @@ def now_iso() -> str:
 def extract(store: Store, source_url: str = SOURCE_URL, force: bool = False) -> Dict[str, object]:
     """Download the source archive into raw/. Returns what happened (uploaded or skipped)."""
     t0 = time.perf_counter()
-    with urllib.request.urlopen(source_url, timeout=60) as resp:
+    with urllib.request.urlopen(source_url, timeout=60, context=_SSL_CTX) as resp:
         data = resp.read()
     digest = sha256(data)
     existing = store.metadata(RAW_CONTAINER, RAW_BLOB) or {}
