@@ -63,8 +63,11 @@ def strip(d: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def read_ratings(db: Path) -> np.ndarray:
-    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as con:
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
         rows = con.execute("SELECT user_id, item_id, rating, timestamp FROM ratings").fetchall()
+    finally:
+        con.close()
     return np.asarray(rows, dtype=np.float64)
 
 
@@ -79,15 +82,22 @@ def bench_storage(client_id: int, repeats: int) -> List[Dict[str, Any]]:
     def sqlite_write(p: Path) -> None:
         if p.exists():
             p.unlink()
-        with sqlite3.connect(p) as con:
-            con.execute("CREATE TABLE ratings (user_id INTEGER, item_id INTEGER, rating REAL, timestamp INTEGER)")
-            con.executemany("INSERT INTO ratings VALUES (?,?,?,?)",
-                            [(int(u), int(i), float(r), int(t)) for u, i, r, t in arr])
-            con.execute("CREATE INDEX idx_user ON ratings(user_id)")
+        con = sqlite3.connect(p)
+        try:
+            with con:
+                con.execute("CREATE TABLE ratings (user_id INTEGER, item_id INTEGER, rating REAL, timestamp INTEGER)")
+                con.executemany("INSERT INTO ratings VALUES (?,?,?,?)",
+                                [(int(u), int(i), float(r), int(t)) for u, i, r, t in arr])
+                con.execute("CREATE INDEX idx_user ON ratings(user_id)")
+        finally:
+            con.close()
 
     def sqlite_read(p: Path) -> int:
-        with sqlite3.connect(p) as con:
+        con = sqlite3.connect(p)
+        try:
             return len(con.execute("SELECT user_id, item_id, rating FROM ratings").fetchall())
+        finally:
+            con.close()
 
     def csv_write(p: Path) -> None:
         np.savetxt(p, arr, fmt="%d,%d,%.1f,%d", header="user_id,item_id,rating,timestamp", comments="")
