@@ -68,6 +68,7 @@ class FederatedClientAgent:
         sparse_upload: bool = False,
         dp_clip_norm: Optional[float] = None,
         dp_noise_sigma: float = 0.0,
+        dp_count_sigma: float = 0.0,
         random_state: Optional[int] = 42,
         poll_interval: float = 1.0,
         poll_timeout: float = 120.0,
@@ -86,6 +87,7 @@ class FederatedClientAgent:
         self.sparse_upload = bool(sparse_upload)
         self.dp_clip_norm = dp_clip_norm
         self.dp_noise_sigma = float(dp_noise_sigma)
+        self.dp_count_sigma = float(dp_count_sigma)
         self.random_state = random_state
         self.poll_interval = float(poll_interval)
         self.poll_timeout = float(poll_timeout)
@@ -119,6 +121,7 @@ class FederatedClientAgent:
             client_id=self.client_id,
             dp_clip_norm=self.dp_clip_norm,
             dp_noise_sigma=self.dp_noise_sigma,
+            dp_count_sigma=self.dp_count_sigma,
             random_state=self.random_state,
         )
         self.model.set_interaction_counts(self.interaction_counts)
@@ -443,6 +446,7 @@ def parse_args(args=None) -> argparse.Namespace:
     parser.add_argument("--latent_dim", "--latent-dim", dest="latent_dim", type=int, default=32, help="Latent factor dimension d")
     parser.add_argument("--sparse_upload", "--sparse-upload", dest="sparse_upload", action="store_true", help="Upload only observed item rows")
     parser.add_argument("--dp_sigma", "--dp-sigma", dest="dp_sigma", type=float, default=0.0, help="Differential Privacy Gaussian noise sigma")
+    parser.add_argument("--dp_count_sigma", "--dp-count-sigma", dest="dp_count_sigma", type=float, default=0.0, help="DP Gaussian noise sigma (count units) for uploaded item counts")
     parser.add_argument("--dp_clip_norm", "--dp-clip-norm", dest="dp_clip_norm", type=float, default=None, help="Differential Privacy L2 clipping norm")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--poll_interval", "--poll-interval", dest="poll_interval", type=float, default=1.0, help="Polling interval in seconds")
@@ -466,6 +470,7 @@ def main() -> None:
         sparse_upload=args.sparse_upload,
         dp_clip_norm=args.dp_clip_norm,
         dp_noise_sigma=args.dp_sigma,
+        dp_count_sigma=args.dp_count_sigma,
         random_state=args.seed,
         poll_interval=args.poll_interval,
         poll_timeout=args.poll_timeout,

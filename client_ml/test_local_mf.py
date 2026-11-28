@@ -410,8 +410,27 @@ class TestLocalMatrixFactorization(unittest.TestCase):
         mf_noisy.set_interaction_counts(counts)
         noisy_v, _, _, _ = mf_noisy.get_upload_payload()
         self.assertGreater(float(np.std(noisy_v[:5])), 0.01)
-        # Unobserved rows are not perturbed with unnecessary noise
-        self.assertTrue(np.allclose(noisy_v[5:], 0.0))
+        # Unobserved rows must ALSO be perturbed; otherwise unchanged rows reveal
+        # exactly which movies this store's customers rated (membership leakage)
+        self.assertGreater(float(np.std(noisy_v[5:])), 0.01)
+
+    def test_dp_count_noise_fixed_across_rounds(self) -> None:
+        """Count noise hides exact counts and is drawn once so it cannot be averaged away."""
+        counts = np.zeros(200, dtype=np.uint32)
+        counts[:50] = 1
+        mf = MatrixFactorization(num_users=10, num_items=200, latent_dim=8, dp_count_sigma=2.0, random_state=7)
+        mf.set_interaction_counts(counts)
+        first = mf.get_upload_payload_dict(round_num=1, sparse=False)["item_counts"]
+        second = mf.get_upload_payload_dict(round_num=2, sparse=False)["item_counts"]
+        self.assertEqual(first, second)
+        self.assertTrue(all(c >= 0 for c in first))
+        self.assertNotEqual(first, counts.tolist())
+        # Internal (true) counts are untouched
+        self.assertTrue(np.array_equal(mf.get_interaction_counts(), counts))
+        # Default: no count noise
+        plain = MatrixFactorization(num_users=10, num_items=200, latent_dim=8, random_state=7)
+        plain.set_interaction_counts(counts)
+        self.assertEqual(plain.get_upload_payload_dict(round_num=1)["item_counts"], counts.tolist())
 
     def test_sparse_upload_payload_and_user_community_privacy(self) -> None:
         """Verify sparse upload transmits only observed items and never leaks private user-community bias."""
