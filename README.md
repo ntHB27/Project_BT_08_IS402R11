@@ -111,6 +111,28 @@ cd FedLCCF
 docker compose --profile full up --build
 ```
 
+### Web demo gợi ý phim (CineFed)
+Web nằm ở `web/` và được Central Server phục vụ tại `http://<server>:8000/web/`.
+
+```bash
+# 1. Huấn luyện. Mỗi client lưu model riêng vào data/models/ (U không rời máy, file này đã bị git ignore)
+python -m orchestrator.run_simulation --rounds 20 --port 8010 --clean-logs
+
+# 2. Chạy Central Server (API công khai /api/v1/model/* và trang web)
+python -m cloud_server.server --port 8000
+
+# 3. Chạy Store API tại từng rạp (gợi ý cá nhân U·Vᵀ), cổng 9001..9004
+python -m client_ml.store_api --client-id 1 --db-path data/client_1.db
+```
+macOS/Linux dùng `.venv/bin/python`, Windows dùng `.\.venv\Scripts\python.exe`. Để đổi địa chỉ server và Store API, bấm nút ⚙ trên web.
+
+| API | Chạy ở | Chức năng |
+| :--- | :--- | :--- |
+| `GET /api/v1/model/items/{id}/similar` | Cloud | Phim tương tự (cosine trên V) |
+| `GET /api/v1/model/communities` | Cloud | Các cụm phim Leiden |
+| `GET /api/v1/model/popular` | Cloud | Gợi ý cho khách mới (cold-start) |
+| `GET /store/recommend/{user_id}` | Tại rạp | Gợi ý cá nhân hóa |
+
 ### Cách 3: Triển khai Central Server lên Azure VM
 
 Xem hướng dẫn chi tiết từng bước tại: `docs/azure_vm_deployment.md`.

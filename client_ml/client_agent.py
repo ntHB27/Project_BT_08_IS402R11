@@ -14,6 +14,7 @@ import argparse
 import gzip
 import json
 import logging
+import os
 from pathlib import Path
 import sys
 import time
@@ -71,6 +72,7 @@ class FederatedClientAgent:
         poll_interval: float = 1.0,
         poll_timeout: float = 120.0,
         http_timeout: float = 30.0,
+        model_dir: Optional[Union[str, Path]] = None,
     ) -> None:
         self.client_id = int(client_id)
         self.db_path = Path(db_path).resolve()
@@ -88,6 +90,14 @@ class FederatedClientAgent:
         self.poll_interval = float(poll_interval)
         self.poll_timeout = float(poll_timeout)
         self.http_timeout = float(http_timeout)
+        # Private on-premise model snapshot directory (U never leaves this machine)
+        env_model_dir = os.environ.get("FEDLCCF_MODEL_DIR")
+        if model_dir:
+            self.model_dir = Path(model_dir).resolve()
+        elif env_model_dir:
+            self.model_dir = Path(env_model_dir).resolve()
+        else:
+            self.model_dir = self.db_path.parent / "models"
 
         # Persistent HTTP session for connection reuse & transparent GZip decompression
         self._session = requests.Session() if HAS_REQUESTS else None
@@ -352,6 +362,32 @@ class FederatedClientAgent:
             logger.debug("Client %d skipped test evaluation: %s", self.client_id, e)
             return None
 
+    def save_model_snapshot(self) -> Optional[Path]:
+        """
+        Persist the trained local model for the in-store recommendation API
+        (client_ml/store_api.py). Contains the PRIVATE user factors U, so the file
+        stays on the store's machine and is never uploaded.
+        """
+        try:
+            self.model_dir.mkdir(parents=True, exist_ok=True)
+            uc_info = self.model.get_user_community_bias_for_testing()
+            uc_bias, item_comm = uc_info if uc_info is not None else (None, None)
+            out_path = self.model_dir / f"client_{self.client_id}_model.npz"
+            np.savez_compressed(
+                out_path,
+                client_id=np.int32(self.client_id),
+                rounds=np.int32(len(self.round_history)),
+                user_factors=self.model.get_user_factors_for_testing(),
+                item_factors=self.model.get_item_factors(),
+                user_community_bias=uc_bias if uc_bias is not None else np.zeros((0, 0), dtype=np.float32),
+                item_comm_idx=item_comm if item_comm is not None else np.zeros(0, dtype=np.int32),
+            )
+            logger.info("Client %d saved private model snapshot to %s", self.client_id, out_path)
+            return out_path
+        except Exception as e:
+            logger.warning("Client %d could not save model snapshot: %s", self.client_id, e)
+            return None
+
     def run(self) -> List[Dict[str, Any]]:
         """Execute the full federated client workflow for all configured rounds."""
         logger.info(
@@ -387,6 +423,7 @@ class FederatedClientAgent:
                     eval_metrics["cold_rmse"],
                     eval_metrics["count"],
                 )
+            self.save_model_snapshot()
         finally:
             if self._session is not None:
                 self._session.close()
@@ -410,6 +447,7 @@ def parse_args(args=None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--poll_interval", "--poll-interval", dest="poll_interval", type=float, default=1.0, help="Polling interval in seconds")
     parser.add_argument("--poll_timeout", "--poll-timeout", dest="poll_timeout", type=float, default=120.0, help="Polling timeout in seconds")
+    parser.add_argument("--model_dir", "--model-dir", dest="model_dir", type=str, default=None, help="Where to save the private trained model (default: <db dir>/models)")
     return parser.parse_args(args)
 
 
@@ -431,6 +469,7 @@ def main() -> None:
         random_state=args.seed,
         poll_interval=args.poll_interval,
         poll_timeout=args.poll_timeout,
+        model_dir=args.model_dir,
     )
     agent.run()
 
