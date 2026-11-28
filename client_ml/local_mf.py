@@ -87,6 +87,9 @@ class MatrixFactorization:
     dp_noise_sigma : float
         Optional Gaussian noise standard deviation sigma >= 0 added to exported item factors
         for Differential Privacy (default: 0.0, disabled).
+    dp_count_sigma : float
+        Optional Gaussian noise standard deviation (in interaction-count units) added once
+        to the uploaded per-item counts n_k (default: 0.0, disabled).
     random_state : Optional[int]
         Random seed for reproducibility.
     init_scale : float
@@ -109,6 +112,7 @@ class MatrixFactorization:
         dp_noise_sigma: float = 0.0,
         random_state: Optional[int] = None,
         init_scale: float = 0.01,
+        dp_count_sigma: float = 0.0,
     ) -> None:
         self.num_users = int(num_users)
         self.num_items = int(num_items)
@@ -120,6 +124,8 @@ class MatrixFactorization:
         self.enable_user_community_bias = bool(enable_user_community_bias)
         self.dp_clip_norm = float(dp_clip_norm) if dp_clip_norm is not None and dp_clip_norm > 0 else None
         self.dp_noise_sigma = max(0.0, float(dp_noise_sigma))
+        self.dp_count_sigma = max(0.0, float(dp_count_sigma))
+        self._noisy_counts_cache: Optional[np.ndarray] = None
         self.random_state = random_state
         self.init_scale = float(init_scale)
 
@@ -233,6 +239,7 @@ class MatrixFactorization:
             raise ValueError(f"Invalid interaction counts shape {c.shape}; expected ({self.num_items},)")
         self._interaction_counts = c.copy()
         self._inv_counts = (1.0 / np.maximum(c.astype(np.float32), 1.0)).astype(np.float32)
+        self._noisy_counts_cache = None
 
     def get_interaction_counts(self) -> np.ndarray:
         """Return a copy of the interaction counts vector n_k."""
@@ -567,7 +574,7 @@ class MatrixFactorization:
     def _export_sanitized_item_factors(self) -> np.ndarray:
         """
         Return a defensive copy of item factors V_k with optional L2 norm clipping
-        and calibrated Gaussian Differential Privacy noise applied to observed rows.
+        and calibrated Gaussian Differential Privacy noise applied to all rows.
         """
         v_export = self._item_factors.copy()
 
@@ -577,22 +584,34 @@ class MatrixFactorization:
             v_export = (v_export * scale).astype(np.float32)
 
         if self.dp_noise_sigma > 0.0:
-            obs_mask = self._interaction_counts > 0
-            if np.any(obs_mask):
-                noise = self.rng.normal(
-                    loc=0.0,
-                    scale=self.dp_noise_sigma,
-                    size=(int(np.sum(obs_mask)), self.latent_dim),
-                ).astype(np.float32)
-                v_export[obs_mask] += noise
-            else:
-                v_export += self.rng.normal(
-                    loc=0.0,
-                    scale=self.dp_noise_sigma,
-                    size=v_export.shape,
-                ).astype(np.float32)
+            # Perturb EVERY row. Noising only observed rows would leave unrated movies
+            # bit-identical to the broadcast V, so the server could still tell exactly
+            # which movies this store's customers rated (membership leakage).
+            v_export += self.rng.normal(
+                loc=0.0,
+                scale=self.dp_noise_sigma,
+                size=v_export.shape,
+            ).astype(np.float32)
 
         return v_export
+
+    def _export_item_counts(self) -> np.ndarray:
+        """
+        Return the item interaction counts n_k to upload, optionally protected with
+        Gaussian noise (dp_count_sigma, in count units), rounded and clipped at 0.
+
+        The noisy vector is drawn ONCE and reused for every round while the true counts
+        are unchanged: fresh noise each round would let the server average 20 noisy
+        copies and recover the true counts.
+        """
+        if self.dp_count_sigma <= 0.0:
+            return self._interaction_counts.copy()
+        if self._noisy_counts_cache is None:
+            noisy = self._interaction_counts.astype(np.float64) + self.rng.normal(
+                0.0, self.dp_count_sigma, size=self.num_items
+            )
+            self._noisy_counts_cache = np.clip(np.rint(noisy), 0, None).astype(np.uint32)
+        return self._noisy_counts_cache.copy()
 
     def get_upload_payload(self) -> Tuple[np.ndarray, np.ndarray, int, float]:
         """
@@ -604,7 +623,7 @@ class MatrixFactorization:
         """
         return (
             self._export_sanitized_item_factors(),
-            self._interaction_counts.copy(),
+            self._export_item_counts(),
             int(self._num_samples),
             float(self._latest_loss),
         )
@@ -633,9 +652,11 @@ class MatrixFactorization:
         """
         cid = client_id if client_id is not None else (self.client_id if self.client_id is not None else 1)
         v_export = self._export_sanitized_item_factors()
+        counts_export = self._export_item_counts()
 
         if sparse:
-            obs_idx = np.where(self._interaction_counts > 0)[0]
+            # NOTE: the index list itself discloses which movies are (reported as) rated.
+            obs_idx = np.where(counts_export > 0)[0]
             payload: Dict[str, Any] = {
                 "client_id": int(cid),
                 "round": int(round_num),
@@ -643,13 +664,13 @@ class MatrixFactorization:
                 "num_items": int(self.num_items),
                 "observed_indices": obs_idx.astype(int).tolist(),
                 "sparse_item_factors": v_export[obs_idx].tolist(),
-                "sparse_item_counts": [int(c) for c in self._interaction_counts[obs_idx].tolist()],
+                "sparse_item_counts": [int(c) for c in counts_export[obs_idx].tolist()],
                 "num_samples": int(self._num_samples),
                 "local_loss": float(self._latest_loss),
             }
         else:
             v_list = v_export.tolist()
-            n_list = [int(c) for c in self._interaction_counts.tolist()]
+            n_list = [int(c) for c in counts_export.tolist()]
             payload = {
                 "client_id": int(cid),
                 "round": int(round_num),

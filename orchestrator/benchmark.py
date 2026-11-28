@@ -130,6 +130,7 @@ class BenchmarkRunner:
         shared_init_factors: Optional[np.ndarray] = None,
         dp_noise_sigma: float = 0.0,
         dp_clip_norm: Optional[float] = None,
+        dp_count_sigma: float = 0.0,
     ) -> Dict[int, MatrixFactorization]:
         """Instantiate fresh MatrixFactorization models for Clients 1 to 4."""
         models: Dict[int, MatrixFactorization] = {}
@@ -142,6 +143,7 @@ class BenchmarkRunner:
                 client_id=cid,
                 dp_clip_norm=dp_clip_norm,
                 dp_noise_sigma=dp_noise_sigma,
+                dp_count_sigma=dp_count_sigma,
                 random_state=self.seed + cid,
             )
             if shared_init_factors is not None:
@@ -264,6 +266,8 @@ class BenchmarkRunner:
         self,
         dp_noise_sigma: float = 0.0,
         dp_clip_norm: Optional[float] = None,
+        dp_count_sigma: float = 0.0,
+        sparse_upload: bool = True,
     ) -> List[Dict[str, Any]]:
         """
         Execute Scenario 3: Fed-LCCF (3-Phase Warmup + Leiden + Non-Compounding Shrinkage
@@ -278,6 +282,7 @@ class BenchmarkRunner:
             shared_init_factors=shared_v0,
             dp_noise_sigma=dp_noise_sigma,
             dp_clip_norm=dp_clip_norm,
+            dp_count_sigma=dp_count_sigma,
         )
         aggregator = FederatedAggregator(
             num_items=DEFAULT_NUM_ITEMS,
@@ -311,7 +316,7 @@ class BenchmarkRunner:
             for cid in range(1, 5):
                 u, i, ratings = self._cached_samples[cid]
                 models[cid].fit(u, i, ratings, epochs=self.epochs, shuffle=True)
-                uploads[cid] = models[cid].get_upload_payload_dict(round_num=r, client_id=cid, sparse=True)
+                uploads[cid] = models[cid].get_upload_payload_dict(round_num=r, client_id=cid, sparse=sparse_upload)
 
             global_factors = aggregator.aggregate_round(r, uploads)
             training_factors = aggregator.get_training_factors(r)
@@ -346,7 +351,7 @@ class BenchmarkRunner:
                 phase_tag, r, self.rounds, metrics["global_rmse"], metrics["client_4_rmse"], t_round
             )
 
-        if dp_noise_sigma == 0.0:
+        if dp_noise_sigma == 0.0 and dp_count_sigma == 0.0:
             meta = aggregator.clustering_metadata or {}
             self.ablation_telemetry["leiden_clustering"] = {
                 "num_communities": aggregator.num_communities,

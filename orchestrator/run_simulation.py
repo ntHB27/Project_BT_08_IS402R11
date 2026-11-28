@@ -132,6 +132,7 @@ class LocalSimulationOrchestrator:
         verbose: bool = False,
         sparse_upload: bool = False,
         dp_sigma: float = 0.0,
+        dp_count_sigma: float = 0.0,
     ) -> None:
         self.rounds = int(rounds)
         self.clients = int(clients)
@@ -150,6 +151,7 @@ class LocalSimulationOrchestrator:
         self.verbose = bool(verbose)
         self.sparse_upload = bool(sparse_upload)
         self.dp_sigma = float(dp_sigma)
+        self.dp_count_sigma = float(dp_count_sigma)
 
         # Path resolutions
         self.orchestrator_dir = Path(__file__).resolve().parent
@@ -380,6 +382,8 @@ class LocalSimulationOrchestrator:
                 cmd.append("--sparse_upload")
             if self.dp_sigma > 0.0:
                 cmd.extend(["--dp_sigma", str(self.dp_sigma)])
+            if self.dp_count_sigma > 0.0:
+                cmd.extend(["--dp_count_sigma", str(self.dp_count_sigma)])
             proc = subprocess.Popen(
                 cmd,
                 stdout=self.log_files[f"client_{cid}"],
@@ -630,6 +634,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Polling interval in seconds")
     parser.add_argument("--poll-timeout", type=float, default=120.0, help="Client polling timeout in seconds")
     parser.add_argument("--sparse-upload", action="store_true", help="Enable sparse client uploads (observed items only)")
+    parser.add_argument("--dp-count-sigma", type=float, default=0.0, help="DP Gaussian noise sigma (count units) for uploaded item counts")
     parser.add_argument("--dp-sigma", type=float, default=0.0, help="Differential Privacy Gaussian noise sigma")
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose debug logging")
     return parser.parse_args(argv)
@@ -662,6 +667,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         verbose=args.verbose,
         sparse_upload=args.sparse_upload,
         dp_sigma=args.dp_sigma,
+        dp_count_sigma=args.dp_count_sigma,
     )
     return orc.run()
 
