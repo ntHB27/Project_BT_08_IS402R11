@@ -1,21 +1,27 @@
 """
 Local Matrix Factorization (MF) Subsystem for Fed-LCCF Clients.
 
-Implements on-device Matrix Factorization (R ≈ U · V^T) with:
+Implements on-device Matrix Factorization (R ≈ U · V^T [+ B_{u, C(i)}]) with:
 - Latent factor dimensionality d=32.
-- Pointwise Stochastic Gradient Descent (SGD) with L2 regularization.
+- Vectorized Mini-Batch Stochastic Gradient Descent (SGD) with L2 regularization
+  (plus exact pointwise SGD mode when batch_size=1).
 - Client-specific adaptive regularization (lambda_k) based on partition density:
     Client 1 (dense 45%): lambda_1 = 0.01
     Client 2 (30%):       lambda_2 = 0.02
     Client 3 (18%):       lambda_3 = 0.05
     Client 4 (sparse 7%): lambda_4 = 0.10
-- Strict User Factor Privacy: user factors U are stored exclusively on-device
-  and NEVER exported or transmitted across the network.
+- Strict User Factor Privacy: user factors U and Phase 3 user-community affinities
+  B_{u, c} are stored exclusively on-device and NEVER exported or transmitted.
 - Phase 1 Unobserved Items Initialization: unobserved items (n_{k,i} == 0)
   are initialized to the mean vector of observed items.
-- Phase 3 Leiden Centroid Anchoring: unobserved items are anchored to their
-  Leiden community centroid mu_{C(i)}, and observed items incur an anchoring
-  loss penalty lambda_anchor * ||v_i - mu_{C(i)}||^2 (lambda_anchor = 0.02).
+- Phase 3 Leiden Centroid Anchoring & User-Community Personalization:
+  * Unobserved items are anchored to their Leiden community centroid mu_{C(i)}.
+  * Observed items incur a count-normalized anchoring penalty
+    (lambda_anchor / max(n_{k,i}, 1)) * ||v_i - mu_{C(i)}||^2 so rare items borrow
+    strength from their community without over-smoothing popular blockbusters.
+  * Each user learns a strictly private on-device community preference offset B_{u, C(i)}.
+- Optional Local Differential Privacy (L2 norm clipping + calibrated Gaussian noise)
+  and Sparse Payload Serialization (transmitting only observed items n_{k,i} > 0).
 """
 
 from pathlib import Path
@@ -28,6 +34,7 @@ DEFAULT_NUM_ITEMS = 1682
 DEFAULT_LATENT_DIM = 32
 DEFAULT_LEARNING_RATE = 0.01
 DEFAULT_LAMBDA_ANCHOR = 0.02
+DEFAULT_BATCH_SIZE = 32
 
 # Adaptive regularization mapping per client density
 ADAPTIVE_LAMBDA_MAP: Dict[int, float] = {
@@ -37,10 +44,18 @@ ADAPTIVE_LAMBDA_MAP: Dict[int, float] = {
     4: 0.10,  # Client 4: 7% ratings (sparse, cold-start heavy)
 }
 
+# Adaptive regularization for private Phase 3 user-community preference offsets
+ADAPTIVE_UC_LAMBDA_MAP: Dict[int, float] = {
+    1: 0.20,
+    2: 0.25,
+    3: 0.35,
+    4: 0.50,
+}
+
 
 class MatrixFactorization:
     """
-    On-device Matrix Factorization model (R ≈ U · V^T).
+    On-device Matrix Factorization model (R ≈ U · V^T + B_{u, C(i)}).
 
     Parameters
     ----------
@@ -62,6 +77,16 @@ class MatrixFactorization:
         Client identifier (1..4) used for adaptive lambda_k lookup.
     lambda_anchor : float
         Centroid anchoring regularization penalty parameter for Phase 3 (default: 0.02).
+    batch_size : int
+        Mini-batch size for vectorized SGD updates (default: 32; set 1 for pointwise loop).
+    enable_user_community_bias : bool
+        Whether to learn private on-device user-community preference offsets B_{u, c}
+        during Phase 3 (default: True).
+    dp_clip_norm : Optional[float]
+        Optional L2 row-norm clipping bound C > 0 for Differential Privacy before upload.
+    dp_noise_sigma : float
+        Optional Gaussian noise standard deviation sigma >= 0 added to exported item factors
+        for Differential Privacy (default: 0.0, disabled).
     random_state : Optional[int]
         Random seed for reproducibility.
     init_scale : float
@@ -78,6 +103,10 @@ class MatrixFactorization:
         reg_v: Optional[float] = None,
         client_id: Optional[int] = None,
         lambda_anchor: float = DEFAULT_LAMBDA_ANCHOR,
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        enable_user_community_bias: bool = True,
+        dp_clip_norm: Optional[float] = None,
+        dp_noise_sigma: float = 0.0,
         random_state: Optional[int] = None,
         init_scale: float = 0.01,
     ) -> None:
@@ -87,6 +116,10 @@ class MatrixFactorization:
         self.learning_rate = float(learning_rate)
         self.client_id = client_id
         self.lambda_anchor = float(lambda_anchor)
+        self.batch_size = max(1, int(batch_size))
+        self.enable_user_community_bias = bool(enable_user_community_bias)
+        self.dp_clip_norm = float(dp_clip_norm) if dp_clip_norm is not None and dp_clip_norm > 0 else None
+        self.dp_noise_sigma = max(0.0, float(dp_noise_sigma))
         self.random_state = random_state
         self.init_scale = float(init_scale)
 
@@ -97,6 +130,7 @@ class MatrixFactorization:
 
         self.reg_u = float(reg_u) if reg_u is not None else default_reg
         self.reg_v = float(reg_v) if reg_v is not None else default_reg
+        self.reg_uc = ADAPTIVE_UC_LAMBDA_MAP.get(client_id, 0.30) if client_id is not None else 0.30
 
         self.rng = np.random.default_rng(random_state)
 
@@ -115,15 +149,20 @@ class MatrixFactorization:
             size=(self.num_items, self.latent_dim),
         ).astype(np.float32)
 
-        # Item interaction counts n_{k, i}
+        # Item interaction counts n_{k, i} and precomputed inverse counts 1 / max(n_{k, i}, 1)
         self._interaction_counts: np.ndarray = np.zeros(self.num_items, dtype=np.uint32)
+        self._inv_counts: np.ndarray = np.ones(self.num_items, dtype=np.float32)
 
-        # Phase 3 Leiden Community structures
+        # Phase 3 Leiden Community structures & Private User-Community Bias
         self._community_map: Optional[Dict[int, int]] = None
         self._community_centroids: Optional[Dict[int, np.ndarray]] = None
         self._use_community_anchoring: bool = False
         self._anchoring_targets: np.ndarray = np.zeros((self.num_items, self.latent_dim), dtype=np.float32)
         self._has_anchor: np.ndarray = np.zeros(self.num_items, dtype=bool)
+        self._item_comm_idx: np.ndarray = np.full(self.num_items, -1, dtype=np.int32)
+        self._num_communities: int = 0
+        # Strictly private user-community affinity matrix B_{u, c} in R^{num_users x num_communities}
+        self._user_community_bias: Optional[np.ndarray] = None
 
         # Training telemetry
         self._num_samples: int = 0
@@ -164,19 +203,22 @@ class MatrixFactorization:
         """
         return self._user_factors.copy()
 
+    def get_user_community_bias_for_testing(self) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Return a copy of the private user-community affinity matrix and item-community index map.
+
+        NOTE: Strictly local for white-box evaluation on client test splits; never transmitted.
+        """
+        if self._user_community_bias is None or not self._use_community_anchoring:
+            return None
+        return self._user_community_bias.copy(), self._item_comm_idx.copy()
+
     def get_item_factors(self) -> np.ndarray:
         """Return a copy of the item factor matrix V."""
         return self._item_factors.copy()
 
     def set_item_factors(self, item_factors: np.ndarray) -> None:
-        """
-        Update the local item factor matrix V with global aggregated factors.
-
-        Parameters
-        ----------
-        item_factors : np.ndarray
-            Item factors array of shape (num_items, latent_dim).
-        """
+        """Update the local item factor matrix V with global aggregated factors."""
         factors = np.asarray(item_factors, dtype=np.float32)
         if factors.shape != (self.num_items, self.latent_dim):
             raise ValueError(
@@ -185,18 +227,12 @@ class MatrixFactorization:
         self._item_factors = factors.copy()
 
     def set_interaction_counts(self, counts: np.ndarray) -> None:
-        """
-        Set item interaction count vector n_k.
-
-        Parameters
-        ----------
-        counts : np.ndarray
-            1D array of shape (num_items,) indicating ratings frequency per item.
-        """
+        """Set item interaction count vector n_k and update inverse-count weights."""
         c = np.asarray(counts, dtype=np.uint32)
         if c.shape != (self.num_items,):
             raise ValueError(f"Invalid interaction counts shape {c.shape}; expected ({self.num_items},)")
         self._interaction_counts = c.copy()
+        self._inv_counts = (1.0 / np.maximum(c.astype(np.float32), 1.0)).astype(np.float32)
 
     def get_interaction_counts(self) -> np.ndarray:
         """Return a copy of the interaction counts vector n_k."""
@@ -217,20 +253,6 @@ class MatrixFactorization:
 
         Formula:
             v_i = (1 / |I_obs|) * sum_{j in I_obs} v_j, for all i in I_unobs.
-
-        Parameters
-        ----------
-        observed_indices : Optional[Iterable[int]]
-            Indices of items observed in local training set.
-        missing_indices : Optional[Iterable[int]]
-            Indices of items unobserved in local training set.
-        interaction_counts : Optional[np.ndarray]
-            Array of shape (num_items,) with interaction counts.
-
-        Returns
-        -------
-        np.ndarray
-            The computed mean vector of observed items.
         """
         if interaction_counts is not None:
             self.set_interaction_counts(interaction_counts)
@@ -243,7 +265,6 @@ class MatrixFactorization:
             miss = np.where(self._interaction_counts == 0)[0]
 
         if len(obs) == 0:
-            # Fallback: compute mean across all items if none observed
             mean_vec = np.mean(self._item_factors, axis=0)
         else:
             mean_vec = np.mean(self._item_factors[obs], axis=0)
@@ -254,7 +275,7 @@ class MatrixFactorization:
         return mean_vec
 
     # --------------------------------------------------------------------------
-    # Phase 3: Leiden Community Anchoring
+    # Phase 3: Leiden Community Anchoring & Private User-Community Personalization
     # --------------------------------------------------------------------------
 
     def set_community_info(
@@ -264,16 +285,8 @@ class MatrixFactorization:
         activate_anchoring: bool = True,
     ) -> None:
         """
-        Register Leiden community partition and centroids for Phase 3 anchoring.
-
-        Parameters
-        ----------
-        community_map : Dict[Union[int, str], int]
-            Mapping from item_id to community_id {i: C(i)}.
-        centroids : Dict[Union[int, str], Union[np.ndarray, List[float]]]
-            Mapping from community_id to centroid vector mu_c.
-        activate_anchoring : bool
-            Whether to activate centroid anchoring during local SGD training.
+        Register Leiden community partition and centroids for Phase 3 anchoring
+        and initialize/preserve private on-device user-community affinities.
         """
         self._community_map = {int(k): int(v) for k, v in community_map.items()}
         self._community_centroids = {
@@ -281,9 +294,14 @@ class MatrixFactorization:
         }
         self._use_community_anchoring = activate_anchoring
 
-        # Precompute dense lookup table for fast SGD execution without dictionary overhead
+        # Build contiguous community index mapping (0 .. M-1) for fast array lookup
+        sorted_comms = sorted(self._community_centroids.keys())
+        comm_to_dense = {c: idx for idx, c in enumerate(sorted_comms)}
+        num_comms = len(sorted_comms)
+
         self._anchoring_targets.fill(0.0)
         self._has_anchor.fill(False)
+        self._item_comm_idx.fill(-1)
 
         for i in range(self.num_items):
             if i in self._community_map:
@@ -291,27 +309,19 @@ class MatrixFactorization:
                 if c in self._community_centroids:
                     self._anchoring_targets[i] = self._community_centroids[c]
                     self._has_anchor[i] = True
+                    self._item_comm_idx[i] = comm_to_dense[c]
+
+        if self.enable_user_community_bias and num_comms > 0:
+            if self._user_community_bias is None or self._num_communities != num_comms:
+                self._user_community_bias = np.zeros((self.num_users, num_comms), dtype=np.float32)
+            self._num_communities = num_comms
 
     def anchor_unobserved_items_to_centroids(
         self,
         missing_indices: Optional[Iterable[int]] = None,
         interaction_counts: Optional[np.ndarray] = None,
     ) -> int:
-        """
-        Anchor unobserved items (n_{k,i} == 0) to their Leiden community centroid mu_{C(i)}.
-
-        Parameters
-        ----------
-        missing_indices : Optional[Iterable[int]]
-            Indices of items unobserved by this client.
-        interaction_counts : Optional[np.ndarray]
-            Counts array if updating counts.
-
-        Returns
-        -------
-        int
-            Number of unobserved items successfully anchored.
-        """
+        """Anchor unobserved items (n_{k,i} == 0) to their Leiden community centroid mu_{C(i)}."""
         if interaction_counts is not None:
             self.set_interaction_counts(interaction_counts)
 
@@ -320,16 +330,15 @@ class MatrixFactorization:
         else:
             miss = np.where(self._interaction_counts == 0)[0]
 
-        anchored_count = 0
-        for i in miss:
-            if 0 <= i < self.num_items and self._has_anchor[i]:
-                self._item_factors[i] = self._anchoring_targets[i].copy()
-                anchored_count += 1
+        valid_miss = miss[(miss >= 0) & (miss < self.num_items)]
+        valid_miss = valid_miss[self._has_anchor[valid_miss]]
+        if len(valid_miss) > 0:
+            self._item_factors[valid_miss] = self._anchoring_targets[valid_miss]
 
-        return anchored_count
+        return int(len(valid_miss))
 
     # --------------------------------------------------------------------------
-    # Model Training: Pointwise SGD
+    # Model Training: Vectorized Mini-Batch & Pointwise SGD
     # --------------------------------------------------------------------------
 
     def fit(
@@ -342,32 +351,13 @@ class MatrixFactorization:
         interaction_counts: Optional[np.ndarray] = None,
     ) -> List[float]:
         """
-        Train local Matrix Factorization on observed client ratings using pointwise SGD.
+        Train local Matrix Factorization on observed client ratings using vectorized mini-batch SGD.
 
-        Pointwise updates:
-            e_{ui} = r_{ui} - u_u * v_i^T
+        Updates:
+            e_{ui} = r_{ui} - (u_u * v_i^T + B_{u, C(i)})
             u_u <- u_u + eta * (e_{ui} * v_i - lambda_U * u_u)
-            v_i <- v_i + eta * (e_{ui} * u_u - lambda_V * v_i [- lambda_anchor * (v_i - mu_{C(i)})])
-
-        Parameters
-        ----------
-        users : np.ndarray
-            1D array of user IDs (int32).
-        items : np.ndarray
-            1D array of item IDs (int32).
-        ratings : np.ndarray
-            1D array of ratings (float32).
-        epochs : int
-            Number of local training epochs (default: 5).
-        shuffle : bool
-            Whether to shuffle training samples each epoch (default: True).
-        interaction_counts : Optional[np.ndarray]
-            Array of shape (num_items,) with interaction frequencies.
-
-        Returns
-        -------
-        List[float]
-            List of training MSE losses recorded after each epoch.
+            v_i <- v_i + eta * (e_{ui} * u_u - lambda_V * v_i - (lambda_anchor / n_{k,i}) * (v_i - mu_{C(i)}))
+            B_{u, c} <- B_{u, c} + eta_uc * (e_{ui} - lambda_uc * B_{u, c})  [Phase 3, strictly local]
         """
         u_arr = np.asarray(users, dtype=np.int32)
         i_arr = np.asarray(items, dtype=np.int32)
@@ -382,12 +372,10 @@ class MatrixFactorization:
         if interaction_counts is not None:
             self.set_interaction_counts(interaction_counts)
         elif self._interaction_counts.sum() == 0:
-            # Auto-compute counts from training items
             counts = np.zeros(self.num_items, dtype=np.uint32)
             np.add.at(counts, i_arr, 1)
-            self._interaction_counts = counts
+            self.set_interaction_counts(counts)
 
-        # Local variable references for execution speed
         U = self._user_factors
         V = self._item_factors
         lr = np.float32(self.learning_rate)
@@ -397,6 +385,12 @@ class MatrixFactorization:
         use_anchor = self._use_community_anchoring
         has_anchor = self._has_anchor
         anchoring_targets = self._anchoring_targets
+        inv_counts = self._inv_counts
+        item_comm_idx = self._item_comm_idx
+        u_comm = self._user_community_bias if (use_anchor and self.enable_user_community_bias) else None
+        lr_uc = np.float32(self.learning_rate * 1.2)
+        reg_uc = np.float32(self.reg_uc)
+        bsize = self.batch_size
 
         epoch_losses: List[float] = []
 
@@ -411,56 +405,66 @@ class MatrixFactorization:
                 cur_items = i_arr
                 cur_ratings = r_arr
 
-            # Inner Pointwise SGD loop
-            if use_anchor:
-                for idx in range(n_samples):
-                    u = cur_users[idx]
-                    i = cur_items[idx]
-                    r = cur_ratings[idx]
+            for start in range(0, n_samples, bsize):
+                end = min(start + bsize, n_samples)
+                ub = cur_users[start:end]
+                ib = cur_items[start:end]
+                rb = cur_ratings[start:end]
 
-                    u_vec = U[u]
-                    v_vec = V[i]
+                u_vecs = U[ub]
+                v_vecs = V[ib]
+                preds = np.sum(u_vecs * v_vecs, axis=1)
 
-                    # Prediction error
-                    err = r - np.dot(u_vec, v_vec)
-
-                    # Compute gradients before mutating vectors
-                    grad_u = err * v_vec - reg_u * u_vec
-                    if has_anchor[i]:
-                        grad_v = err * u_vec - reg_v * v_vec - l_anchor * (v_vec - anchoring_targets[i])
+                if u_comm is not None:
+                    cb = item_comm_idx[ib]
+                    valid_c = cb >= 0
+                    if np.all(valid_c):
+                        uc_vals = u_comm[ub, cb]
+                        preds = preds + uc_vals
+                    elif np.any(valid_c):
+                        uc_vals = np.zeros(len(ub), dtype=np.float32)
+                        uc_vals[valid_c] = u_comm[ub[valid_c], cb[valid_c]]
+                        preds = preds + uc_vals
                     else:
-                        grad_v = err * u_vec - reg_v * v_vec
+                        uc_vals = None
+                else:
+                    cb = None
+                    valid_c = None
+                    uc_vals = None
 
-                    # In-place SGD step
-                    u_vec += lr * grad_u
-                    v_vec += lr * grad_v
+                err = rb - preds
+                grad_u = err[:, None] * v_vecs - reg_u * u_vecs
+                grad_v = err[:, None] * u_vecs - reg_v * v_vecs
 
-                # Maintain unobserved items strictly pinned to community centroids
+                if use_anchor and l_anchor > 0.0:
+                    anchor_m = has_anchor[ib]
+                    if np.all(anchor_m):
+                        w_anchor = (l_anchor * inv_counts[ib])[:, None]
+                        grad_v = grad_v - w_anchor * (v_vecs - anchoring_targets[ib])
+                    elif np.any(anchor_m):
+                        ib_a = ib[anchor_m]
+                        w_anchor = (l_anchor * inv_counts[ib_a])[:, None]
+                        grad_v[anchor_m] -= w_anchor * (v_vecs[anchor_m] - anchoring_targets[ib_a])
+
+                np.add.at(U, ub, lr * grad_u)
+                np.add.at(V, ib, lr * grad_v)
+
+                if u_comm is not None and uc_vals is not None:
+                    if np.all(valid_c):
+                        np.add.at(u_comm, (ub, cb), lr_uc * (err - reg_uc * uc_vals))
+                    elif np.any(valid_c):
+                        np.add.at(
+                            u_comm,
+                            (ub[valid_c], cb[valid_c]),
+                            lr_uc * (err[valid_c] - reg_uc * uc_vals[valid_c]),
+                        )
+
+            if use_anchor:
                 self.anchor_unobserved_items_to_centroids()
 
-            else:
-                for idx in range(n_samples):
-                    u = cur_users[idx]
-                    i = cur_items[idx]
-                    r = cur_ratings[idx]
-
-                    u_vec = U[u]
-                    v_vec = V[i]
-
-                    # Prediction error
-                    err = r - np.dot(u_vec, v_vec)
-
-                    # Compute gradients
-                    grad_u = err * v_vec - reg_u * u_vec
-                    grad_v = err * u_vec - reg_v * v_vec
-
-                    # In-place SGD step
-                    u_vec += lr * grad_u
-                    v_vec += lr * grad_v
-
             # Post-epoch MSE loss computation (vectorized)
-            preds = np.sum(U[u_arr] * V[i_arr], axis=1)
-            epoch_loss = float(np.mean((r_arr - preds) ** 2))
+            epoch_preds = self._raw_predict_batch(u_arr, i_arr)
+            epoch_loss = float(np.mean((r_arr - epoch_preds) ** 2))
             epoch_losses.append(epoch_loss)
 
         self._latest_loss = epoch_losses[-1] if epoch_losses else 0.0
@@ -472,30 +476,36 @@ class MatrixFactorization:
     # Prediction & Evaluation
     # --------------------------------------------------------------------------
 
+    def _raw_predict_batch(
+        self,
+        u_arr: np.ndarray,
+        i_arr: np.ndarray,
+        external_item_factors: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """Compute unclipped predictions including private Phase 3 user-community affinities."""
+        V_mat = external_item_factors if external_item_factors is not None else self._item_factors
+        preds = np.sum(self._user_factors[u_arr] * V_mat[i_arr], axis=1)
+        if self._use_community_anchoring and self._user_community_bias is not None:
+            cb = self._item_comm_idx[i_arr]
+            valid_c = cb >= 0
+            if np.all(valid_c):
+                preds = preds + self._user_community_bias[u_arr, cb]
+            elif np.any(valid_c):
+                preds[valid_c] += self._user_community_bias[u_arr[valid_c], cb[valid_c]]
+        return preds
+
     def predict(
         self,
         user_id: int,
         item_id: int,
         clip_range: Optional[Tuple[float, float]] = (1.0, 5.0),
     ) -> float:
-        """
-        Predict rating for a single user-item pair.
-
-        Parameters
-        ----------
-        user_id : int
-            0-based user index in [0, num_users - 1].
-        item_id : int
-            0-based item index in [0, num_items - 1].
-        clip_range : Optional[Tuple[float, float]]
-            Optional bounds (min, max) to clip prediction.
-
-        Returns
-        -------
-        float
-            Predicted rating.
-        """
+        """Predict rating for a single user-item pair."""
         dot = float(np.dot(self._user_factors[user_id], self._item_factors[item_id]))
+        if self._use_community_anchoring and self._user_community_bias is not None:
+            c_idx = int(self._item_comm_idx[item_id])
+            if c_idx >= 0:
+                dot += float(self._user_community_bias[user_id, c_idx])
         if clip_range is not None:
             dot = max(clip_range[0], min(clip_range[1], dot))
         return dot
@@ -505,27 +515,12 @@ class MatrixFactorization:
         users: np.ndarray,
         items: np.ndarray,
         clip_range: Optional[Tuple[float, float]] = (1.0, 5.0),
+        external_item_factors: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """
-        Vectorized prediction for arrays of user and item indices.
-
-        Parameters
-        ----------
-        users : np.ndarray
-            1D array of user indices.
-        items : np.ndarray
-            1D array of item indices.
-        clip_range : Optional[Tuple[float, float]]
-            Optional bounds (min, max) to clip predictions.
-
-        Returns
-        -------
-        np.ndarray
-            1D array of predicted ratings.
-        """
+        """Vectorized prediction for arrays of user and item indices."""
         u_arr = np.asarray(users, dtype=np.int32)
         i_arr = np.asarray(items, dtype=np.int32)
-        preds = np.sum(self._user_factors[u_arr] * self._item_factors[i_arr], axis=1)
+        preds = self._raw_predict_batch(u_arr, i_arr, external_item_factors=external_item_factors)
         if clip_range is not None:
             np.clip(preds, clip_range[0], clip_range[1], out=preds)
         return preds
@@ -566,26 +561,49 @@ class MatrixFactorization:
         return float(np.mean((r_arr - preds) ** 2))
 
     # --------------------------------------------------------------------------
-    # Privacy Enforcement & Federated Upload Payload
+    # Privacy Enforcement, Differential Privacy & Federated Upload Payload
     # --------------------------------------------------------------------------
+
+    def _export_sanitized_item_factors(self) -> np.ndarray:
+        """
+        Return a defensive copy of item factors V_k with optional L2 norm clipping
+        and calibrated Gaussian Differential Privacy noise applied to observed rows.
+        """
+        v_export = self._item_factors.copy()
+
+        if self.dp_clip_norm is not None:
+            norms = np.linalg.norm(v_export, axis=1, keepdims=True)
+            scale = np.minimum(1.0, self.dp_clip_norm / np.maximum(norms, 1e-9))
+            v_export = (v_export * scale).astype(np.float32)
+
+        if self.dp_noise_sigma > 0.0:
+            obs_mask = self._interaction_counts > 0
+            if np.any(obs_mask):
+                noise = self.rng.normal(
+                    loc=0.0,
+                    scale=self.dp_noise_sigma,
+                    size=(int(np.sum(obs_mask)), self.latent_dim),
+                ).astype(np.float32)
+                v_export[obs_mask] += noise
+            else:
+                v_export += self.rng.normal(
+                    loc=0.0,
+                    scale=self.dp_noise_sigma,
+                    size=v_export.shape,
+                ).astype(np.float32)
+
+        return v_export
 
     def get_upload_payload(self) -> Tuple[np.ndarray, np.ndarray, int, float]:
         """
         Extract the privacy-preserving client upload payload.
 
-        Returns
-        -------
-        Tuple[np.ndarray, np.ndarray, int, float]
-            - V_k: Item factors matrix of shape (num_items, latent_dim).
-            - n_k: Item interaction count vector of shape (num_items,).
-            - num_samples: Number of training samples.
-            - train_loss: Most recent training loss.
-
         PRIVACY GUARANTEE:
-        The private user latent factor matrix U is strictly excluded from this payload.
+        Private user factors U and user-community affinities B_{u, c} are strictly
+        excluded from this payload.
         """
         return (
-            self._item_factors.copy(),
+            self._export_sanitized_item_factors(),
             self._interaction_counts.copy(),
             int(self._num_samples),
             float(self._latest_loss),
@@ -595,6 +613,8 @@ class MatrixFactorization:
         self,
         round_num: int,
         client_id: Optional[int] = None,
+        sparse: bool = False,
+        include_legacy_aliases: bool = False,
     ) -> Dict[str, Any]:
         """
         Construct the serialized JSON payload for HTTP POST /api/v1/fl/upload_factors.
@@ -605,33 +625,52 @@ class MatrixFactorization:
             Current communication round number.
         client_id : Optional[int]
             Client identifier (defaults to self.client_id or 1).
-
-        Returns
-        -------
-        Dict[str, Any]
-            Dictionary containing item factors, counts, and metadata.
-            Includes both canonical keys ('item_factors', 'item_counts')
-            and standard aliases ('factors', 'counts') for server compatibility.
+        sparse : bool
+            If True, transmits only observed item rows (n_{k,i} > 0) to minimize
+            network bandwidth on sparse/cold-start clients (default: False).
+        include_legacy_aliases : bool
+            If True, duplicates 'factors' and 'counts' keys (default: False to halve JSON size).
         """
         cid = client_id if client_id is not None else (self.client_id if self.client_id is not None else 1)
-        v_list = self._item_factors.tolist()
-        n_list = [int(c) for c in self._interaction_counts.tolist()]
+        v_export = self._export_sanitized_item_factors()
 
-        payload = {
-            "client_id": int(cid),
-            "round": int(round_num),
-            "item_factors": v_list,
-            "factors": v_list,
-            "item_counts": n_list,
-            "counts": n_list,
-            "num_samples": int(self._num_samples),
-            "local_loss": float(self._latest_loss),
-        }
+        if sparse:
+            obs_idx = np.where(self._interaction_counts > 0)[0]
+            payload: Dict[str, Any] = {
+                "client_id": int(cid),
+                "round": int(round_num),
+                "is_sparse": True,
+                "num_items": int(self.num_items),
+                "observed_indices": obs_idx.astype(int).tolist(),
+                "sparse_item_factors": v_export[obs_idx].tolist(),
+                "sparse_item_counts": [int(c) for c in self._interaction_counts[obs_idx].tolist()],
+                "num_samples": int(self._num_samples),
+                "local_loss": float(self._latest_loss),
+            }
+        else:
+            v_list = v_export.tolist()
+            n_list = [int(c) for c in self._interaction_counts.tolist()]
+            payload = {
+                "client_id": int(cid),
+                "round": int(round_num),
+                "item_factors": v_list,
+                "item_counts": n_list,
+                "num_samples": int(self._num_samples),
+                "local_loss": float(self._latest_loss),
+            }
+            if include_legacy_aliases:
+                payload["factors"] = v_list
+                payload["counts"] = n_list
 
-        # Assert privacy invariant
-        assert "user_factors" not in payload
-        assert "_user_factors" not in payload
-        assert "U" not in payload
+        # Assert strict privacy invariants
+        for forbidden_key in (
+            "user_factors",
+            "_user_factors",
+            "U",
+            "user_community_bias",
+            "_user_community_bias",
+        ):
+            assert forbidden_key not in payload
 
         return payload
 
@@ -661,5 +700,6 @@ class MatrixFactorization:
         return (
             f"MatrixFactorization(users={self.num_users}, items={self.num_items}, "
             f"d={self.latent_dim}, client_id={self.client_id}, reg_u={self.reg_u}, "
-            f"reg_v={self.reg_v}, anchored={self._use_community_anchoring})"
+            f"reg_v={self.reg_v}, anchored={self._use_community_anchoring}, "
+            f"dp_sigma={self.dp_noise_sigma})"
         )

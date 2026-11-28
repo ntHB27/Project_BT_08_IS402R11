@@ -3,8 +3,8 @@ FastAPI Central Aggregation Server for Fed-LCCF.
 
 Exposes REST API endpoints coordinating the 20-round Federated Learning protocol:
 1. GET  /health                                 : Server liveness probe and state.
-2. POST /api/v1/fl/upload_factors              : Client factors and counts upload.
-3. GET  /api/v1/fl/get_global_factors/{round}  : Global factor retrieval (including round 0).
+2. POST /api/v1/fl/upload_factors              : Dense or sparse client factors upload.
+3. GET  /api/v1/fl/get_global_factors/{round}  : Global factor retrieval (GZip compressed).
 4. GET  /api/v1/fl/round_status                : Round barrier inspection and synchronization state.
 """
 
@@ -12,30 +12,29 @@ import argparse
 import asyncio
 import logging
 import os
+from pathlib import Path
 import sys
 import time
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# Ensure workspace root is in sys.path when script is executed directly
-_CURRENT_DIR = Path(__file__).resolve().parent
-_WORKSPACE_ROOT = _CURRENT_DIR.parent.parent
-if str(_WORKSPACE_ROOT) not in sys.path:
-    sys.path.insert(0, str(_WORKSPACE_ROOT))
+_WORKSPACE_ROOT = str(Path(__file__).resolve().parent.parent)
+if _WORKSPACE_ROOT not in sys.path:
+    sys.path.insert(0, _WORKSPACE_ROOT)
 
 from fastapi import Body, FastAPI, HTTPException, Path as FastAPIPath, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from fedlccf_prototype.cloud_server.aggregator import (
+from cloud_server.aggregator import (
     DEFAULT_GAMMA,
     DEFAULT_LATENT_DIM,
     DEFAULT_NUM_ITEMS,
     DEFAULT_RANDOM_SEED,
     FederatedAggregator,
 )
-from fedlccf_prototype.cloud_server.barrier import (
+from cloud_server.barrier import (
     DEFAULT_EXPECTED_CLIENTS,
     RoundBarrierManager,
 )
@@ -48,26 +47,43 @@ logger = logging.getLogger("fedlccf.server")
 # ------------------------------------------------------------------------------
 
 class FactorUploadRequest(BaseModel):
-    """Client factor and interaction count upload payload schema."""
+    """Client factor and interaction count upload payload schema (dense or sparse)."""
 
     client_id: int = Field(..., description="Client ID (1..4)", ge=1)
     round: int = Field(..., description="Federated communication round index (1..20)", ge=1)
+    is_sparse: bool = Field(False, description="Whether payload encodes only observed item rows")
+    num_items: Optional[int] = Field(None, description="Total item catalog size when sparse")
+    observed_indices: Optional[List[int]] = Field(None, description="0-based observed item IDs when sparse")
+    sparse_item_factors: Optional[List[List[float]]] = Field(None, description="Observed item factors (|I_obs| x d)")
+    sparse_item_counts: Optional[List[int]] = Field(None, description="Observed item counts (|I_obs|)")
     item_factors: Optional[List[List[float]]] = Field(None, description="Item factor matrix (1682 x 32)")
-    factors: Optional[List[List[float]]] = Field(None, description="Alias for item_factors")
+    factors: Optional[List[List[float]]] = Field(None, description="Legacy alias for item_factors")
     item_counts: Optional[List[int]] = Field(None, description="Item interaction frequency vector (length 1682)")
-    counts: Optional[List[int]] = Field(None, description="Alias for item_counts")
+    counts: Optional[List[int]] = Field(None, description="Legacy alias for item_counts")
     num_samples: Optional[int] = Field(0, description="Total local ratings count")
     local_loss: Optional[float] = Field(0.0, description="Training loss after local epoch")
 
     @model_validator(mode="after")
     def validate_factors_and_counts(self) -> "FactorUploadRequest":
-        # Resolve factors alias
+        # Sparse mode validation
+        if self.is_sparse or (self.observed_indices is not None and self.sparse_item_factors is not None):
+            if (
+                self.observed_indices is None
+                or self.sparse_item_factors is None
+                or self.sparse_item_counts is None
+            ):
+                raise ValueError(
+                    "Sparse upload requires 'observed_indices', 'sparse_item_factors', and 'sparse_item_counts'."
+                )
+            self.is_sparse = True
+            return self
+
+        # Dense mode validation with alias resolution
         if self.item_factors is None and self.factors is None:
-            raise ValueError("Either 'item_factors' or 'factors' must be provided.")
+            raise ValueError("Either 'item_factors' (or 'factors') or sparse payload fields must be provided.")
         if self.item_factors is None:
             self.item_factors = self.factors
 
-        # Resolve counts alias
         if self.item_counts is None and self.counts is None:
             raise ValueError("Either 'item_counts' or 'counts' must be provided.")
         if self.item_counts is None:
@@ -92,7 +108,8 @@ class GlobalFactorsResponse(BaseModel):
     round: int
     phase: int
     global_factors: List[List[float]]
-    factors: List[List[float]]
+    factors: Optional[List[List[float]]] = None
+    training_factors: Optional[List[List[float]]] = None
     community_map: Optional[Dict[str, int]] = None
     centroids: Optional[Dict[str, List[float]]] = None
     num_communities: Optional[int] = None
@@ -131,37 +148,19 @@ def create_app(
     gamma: Optional[float] = None,
     seed: int = DEFAULT_RANDOM_SEED,
 ) -> FastAPI:
-    """
-    Construct and configure the Fed-LCCF FastAPI central server.
-
-    Parameters
-    ----------
-    expected_clients : Optional[int]
-        Number of participating clients (defaults to EXPECTED_CLIENTS env var or 4).
-    num_items : int
-        Number of items (default: 1682).
-    latent_dim : int
-        Latent embedding dimension (default: 32).
-    gamma : Optional[float]
-        Shrinkage coefficient (defaults to GAMMA env var or 10.0).
-    seed : int
-        Random seed (default: 42).
-
-    Returns
-    -------
-    FastAPI
-        Configured FastAPI application instance.
-    """
+    """Construct and configure the Fed-LCCF FastAPI central server."""
     if expected_clients is None:
         expected_clients = int(os.environ.get("EXPECTED_CLIENTS", DEFAULT_EXPECTED_CLIENTS))
     if gamma is None:
         gamma = float(os.environ.get("GAMMA", DEFAULT_GAMMA))
+
     app = FastAPI(
         title="Fed-LCCF Central Aggregation Server",
         description="Federated Leiden Community Collaborative Filtering Cloud Server",
-        version="1.0.0",
+        version="1.1.0",
     )
 
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -170,7 +169,6 @@ def create_app(
         allow_headers=["*"],
     )
 
-    # Core state components
     barrier = RoundBarrierManager(expected_clients=expected_clients)
     aggregator = FederatedAggregator(
         num_items=num_items,
@@ -180,7 +178,6 @@ def create_app(
     )
     start_time = time.time()
 
-    # Store references on app.state for access across testing and endpoints
     app.state.barrier = barrier
     app.state.aggregator = aggregator
     app.state.start_time = start_time
@@ -214,23 +211,16 @@ def create_app(
     async def upload_factors(
         payload: FactorUploadRequest = Body(...),
     ) -> FactorUploadResponse:
-        """
-        Receive item factor updates from a participating client.
-
-        Once all expected clients upload for the round, server aggregation is
-        automatically triggered, updating global factors and transitioning phases.
-        """
+        """Receive dense or sparse item factor updates from a participating client."""
         client_id = payload.client_id
         round_num = payload.round
 
-        # Register upload in thread-safe barrier
-        is_complete, uploaded_count, uploaded_clients = barrier.register_upload(
+        is_complete, uploaded_count, _ = barrier.register_upload(
             client_id=client_id,
             round_num=round_num,
             payload=payload,
         )
 
-        # Trigger aggregation if barrier reached
         if is_complete and not aggregator.has_round(round_num):
             uploads = barrier.get_uploads(round_num)
             logger.info("Executing server aggregation for round %d...", round_num)
@@ -252,6 +242,7 @@ def create_app(
     @app.get(
         "/api/v1/fl/get_global_factors/{round}",
         response_model=GlobalFactorsResponse,
+        response_model_exclude_none=True,
         tags=["Federated Learning"],
     )
     async def get_global_factors(
@@ -259,21 +250,13 @@ def create_app(
         timeout: float = Query(30.0, ge=0.0, le=180.0, description="Max seconds to await barrier completion"),
         poll: bool = Query(False, description="If True, return immediately (202 if not ready) without waiting"),
     ) -> Any:
-        """
-        Retrieve global item factors for a given communication round.
-
-        - Round 0: Returns the initial synchronized seed factors immediately.
-        - Rounds 1..20: Returns aggregated factors once all clients finish uploading.
-          If not yet ready and poll=False, awaits barrier completion up to timeout.
-        """
-        # Round 0 is initialized at server startup
+        """Retrieve global item factors for a given communication round."""
         if round == 0:
             payload = aggregator.get_factors_payload_dict(0)
             if payload is not None:
                 return payload
             raise HTTPException(status_code=500, detail="Round 0 factors not initialized")
 
-        # If already aggregated, return immediately if community artifacts are ready
         if aggregator.has_round(round):
             if round >= 5 and (aggregator.community_map is None or aggregator.centroids is None):
                 if poll or timeout <= 0:
@@ -290,7 +273,6 @@ def create_app(
                 if payload is not None:
                     return payload
 
-        # If client requested immediate polling response
         if poll or timeout <= 0:
             return JSONResponse(
                 status_code=status.HTTP_202_ACCEPTED,
@@ -301,7 +283,6 @@ def create_app(
                 },
             )
 
-        # Await barrier completion asynchronously
         ready = await barrier.wait_for_round(round, timeout=timeout)
         if ready:
             poll_start = time.monotonic()
@@ -315,7 +296,6 @@ def create_app(
                 if payload is not None:
                     return payload
 
-        # Timed out awaiting completion
         return JSONResponse(
             status_code=status.HTTP_202_ACCEPTED,
             content={
@@ -381,21 +361,19 @@ def main() -> None:
     args = parse_args()
     logger.info("Starting Fed-LCCF Central Aggregation Server on %s:%d...", args.host, args.port)
 
-    # Propagate configuration to environment variables
     os.environ["EXPECTED_CLIENTS"] = str(args.clients)
     os.environ["GAMMA"] = str(args.gamma)
 
     global app
     app = create_app(expected_clients=args.clients, gamma=args.gamma)
-    if "fedlccf_prototype.cloud_server.server" in sys.modules:
-        sys.modules["fedlccf_prototype.cloud_server.server"].app = app
+    if "cloud_server.server" in sys.modules:
+        sys.modules["cloud_server.server"].app = app
 
-    # Allow custom environment port override
     port = int(os.environ.get("PORT", args.port))
     host = os.environ.get("HOST", args.host)
 
     uvicorn.run(
-        "fedlccf_prototype.cloud_server.server:app" if args.reload else app,
+        "cloud_server.server:app" if args.reload else app,
         host=host,
         port=port,
         reload=args.reload,

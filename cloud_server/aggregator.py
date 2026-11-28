@@ -8,23 +8,26 @@ Implements the complete 3-phase federated aggregation lifecycle across 20 commun
 
 2. Phase 2 (Post-Round 5 Transition):
    Triggered immediately upon completion of Round 5 aggregation:
-   Executes item-space Leiden community detection on V^(5) via LeidenClusteringEngine,
-   extracts community map C(i) and community centroids mu_c, and transitions to Phase 3.
+   Executes mean-centered item-space Leiden community detection on V^(5),
+   extracts community map C(i) and community centroids mu_c, anchors globally
+   unobserved items to their community centroids, and transitions to Phase 3.
 
-3. Phase 3 (Rounds 6–20): Community Shrinkage Aggregation:
-   Applies shrinkage with parameter gamma = 10.0:
-     v_i^(t) = [N_i / (N_i + gamma)] * v_i_raw + [gamma / (N_i + gamma)] * mu_{C(i)}
+3. Phase 3 (Rounds 6–20): Non-Compounding Empirical Bayes Community Shrinkage:
+   Applies posterior shrinkage with decaying parameter gamma_t = gamma * decay^(t-6):
+     v_i^(t) = [N_i / (N_i + gamma_t)] * v_i_raw + [gamma_t / (N_i + gamma_t)] * mu_{C(i)}
    For unobserved items (N_i == 0): v_i^(t) = mu_{C(i)}.
-   Dynamically updates community centroids mu_c after each round.
+   Maintains uncompounded training_factors alongside posterior global_factors so
+   iterative client SGD does not suffer 15-round exponential shrinkage collapse.
+   Supports both dense and sparse client factor uploads.
 """
 
 import logging
 import threading
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from fedlccf_prototype.cloud_server.leiden_engine import (
+from cloud_server.leiden_engine import (
     DEFAULT_K_NEIGHBORS,
     DEFAULT_LATENT_DIM,
     DEFAULT_NUM_ITEMS,
@@ -35,6 +38,7 @@ from fedlccf_prototype.cloud_server.leiden_engine import (
 logger = logging.getLogger("fedlccf.aggregator")
 
 DEFAULT_GAMMA = 10.0
+DEFAULT_GAMMA_DECAY = 0.88
 PHASE_WARMUP = 1            # Rounds 1-5 (Vanilla FedAvg)
 PHASE_LEIDEN_TRANSITION = 2 # Post-Round 5 (Leiden Clustering)
 PHASE_SHRINKAGE = 3         # Rounds 6-20 (Community Shrinkage)
@@ -43,19 +47,6 @@ PHASE_SHRINKAGE = 3         # Rounds 6-20 (Community Shrinkage)
 class FederatedAggregator:
     """
     Core federated aggregation engine managing factors, phases, and community shrinkage.
-
-    Parameters
-    ----------
-    num_items : int
-        Number of items in catalog (default: 1682).
-    latent_dim : int
-        Latent embedding dimension d (default: 32).
-    gamma : float
-        Shrinkage parameter gamma for Phase 3 (default: 10.0).
-    random_state : int
-        Seed for reproducible seed factors and clustering (default: 42).
-    leiden_k : int
-        k-NN parameter for Leiden clustering (default: 20).
     """
 
     def __init__(
@@ -63,8 +54,10 @@ class FederatedAggregator:
         num_items: int = DEFAULT_NUM_ITEMS,
         latent_dim: int = DEFAULT_LATENT_DIM,
         gamma: float = DEFAULT_GAMMA,
+        gamma_decay: float = DEFAULT_GAMMA_DECAY,
         random_state: int = DEFAULT_RANDOM_SEED,
         leiden_k: int = DEFAULT_K_NEIGHBORS,
+        init_scale: Optional[float] = None,
     ) -> None:
         if num_items <= 0:
             raise ValueError(f"num_items must be positive; got {num_items}")
@@ -76,13 +69,12 @@ class FederatedAggregator:
         self.num_items = int(num_items)
         self.latent_dim = int(latent_dim)
         self.gamma = float(gamma)
+        self.gamma_decay = float(gamma_decay)
         self.random_state = int(random_state)
         self.leiden_k = int(leiden_k)
 
-        # Thread synchronization lock
         self._lock = threading.RLock()
 
-        # Clustering engine
         self.leiden_engine = LeidenClusteringEngine(
             k_neighbors=self.leiden_k,
             seed=self.random_state,
@@ -90,18 +82,20 @@ class FederatedAggregator:
             latent_dim=self.latent_dim,
         )
 
-        # Seed global factors for Round 0: reproducible Gaussian N(0, 1/sqrt(d))
+        # Seed global factors for Round 0: reproducible Gaussian N(0, scale^2)
         rng = np.random.RandomState(self.random_state)
-        scale = 1.0 / np.sqrt(self.latent_dim)
+        scale = float(init_scale) if init_scale is not None else (1.0 / np.sqrt(self.latent_dim))
         self._initial_seed_factors = rng.normal(0.0, scale, (self.num_items, self.latent_dim)).astype(np.float32)
 
         # Active state
         self._global_factors = self._initial_seed_factors.copy()
+        self._raw_factors = self._initial_seed_factors.copy()
         self._current_round = 0
         self._current_phase = PHASE_WARMUP
 
         # History: round_num -> np.ndarray
         self._factors_history: Dict[int, np.ndarray] = {0: self._initial_seed_factors.copy()}
+        self._training_factors_history: Dict[int, np.ndarray] = {0: self._initial_seed_factors.copy()}
 
         # Community artifacts generated after Round 5
         self._community_map: Optional[Dict[int, int]] = None
@@ -143,25 +137,31 @@ class FederatedAggregator:
         with self._lock:
             return self._num_communities
 
+    @property
+    def clustering_metadata(self) -> Optional[Dict[str, Any]]:
+        """Detailed Leiden clustering metadata (modularity, sizes, etc.)."""
+        with self._lock:
+            return self._clustering_metadata
+
     def get_global_factors(self, round_num: Optional[int] = None) -> Optional[np.ndarray]:
-        """
-        Get a copy of global aggregated item factors for round_num (or current round).
-
-        Parameters
-        ----------
-        round_num : Optional[int]
-            Round index, or None for current factors.
-
-        Returns
-        -------
-        Optional[np.ndarray]
-            Copy of factors matrix of shape (num_items, latent_dim), or None if round not found.
-        """
+        """Get a copy of global posterior item factors for round_num (or current round)."""
         with self._lock:
             if round_num is None:
                 return self._global_factors.copy()
             target = int(round_num)
             factors = self._factors_history.get(target)
+            return factors.copy() if factors is not None else None
+
+    def get_training_factors(self, round_num: Optional[int] = None) -> Optional[np.ndarray]:
+        """
+        Get uncompounded federated item factors for initializing the next client SGD round
+        (observed items carry unshrunk empirical mean; globally unobserved items carry centroid).
+        """
+        with self._lock:
+            if round_num is None:
+                return self._raw_factors.copy()
+            target = int(round_num)
+            factors = self._training_factors_history.get(target)
             return factors.copy() if factors is not None else None
 
     def has_round(self, round_num: int) -> bool:
@@ -170,32 +170,23 @@ class FederatedAggregator:
             return int(round_num) in self._factors_history
 
     def get_phase_for_round(self, round_num: int) -> int:
-        """
-        Determine canonical phase identifier for round_num.
-
-        - Round 0: 1 (Warmup seed)
-        - Rounds 1-5: 1 (Vanilla FedAvg)
-        - Post-Round 5 / Round 5 output: 2 (Leiden Community artifacts available)
-        - Rounds 6-20: 3 (Community Shrinkage)
-        """
+        """Determine canonical phase identifier for round_num."""
         with self._lock:
             r = int(round_num)
             if r <= 4:
                 return PHASE_WARMUP
             elif r == 5:
-                # If clustering has run for round 5, return 2 (Leiden Transition complete)
                 return PHASE_LEIDEN_TRANSITION if self._community_map is not None else PHASE_WARMUP
             else:
                 return PHASE_SHRINKAGE
 
-    def get_factors_payload_dict(self, round_num: int) -> Optional[Dict[str, Any]]:
+    def get_factors_payload_dict(
+        self,
+        round_num: int,
+        include_legacy_aliases: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         """
         Build the dictionary structure for HTTP GET /api/v1/fl/get_global_factors/{round}.
-
-        Returns
-        -------
-        Optional[Dict[str, Any]]
-            Payload containing global factors and community metadata, or None if round unavailable.
         """
         with self._lock:
             r = int(round_num)
@@ -210,19 +201,23 @@ class FederatedAggregator:
                 "round": r,
                 "phase": phase,
                 "global_factors": v_list,
-                "factors": v_list,
             }
+            if include_legacy_aliases:
+                payload["factors"] = v_list
 
-            # Include community information once generated (Round 5 onwards)
+            # Include community information on transition round (r == 5) and Phase 3
             if self._community_map is not None and self._centroids is not None and r >= 5:
                 payload["community_map"] = {str(k): int(v) for k, v in self._community_map.items()}
                 payload["centroids"] = {str(k): v.tolist() for k, v in self._centroids.items()}
                 payload["num_communities"] = self._num_communities
+                train_fac = self._training_factors_history.get(r)
+                if train_fac is not None:
+                    payload["training_factors"] = train_fac.tolist()
 
             return payload
 
     # --------------------------------------------------------------------------
-    # Aggregation Execution
+    # Aggregation Execution (Dense & Sparse Uploads)
     # --------------------------------------------------------------------------
 
     def _parse_client_upload(
@@ -231,15 +226,8 @@ class FederatedAggregator:
         upload_data: Any,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Extract item factors and interaction counts from a client upload object.
-
-        Returns
-        -------
-        Tuple[np.ndarray, np.ndarray]
-            - factors: np.ndarray of shape (num_items, latent_dim), dtype=float32
-            - counts: np.ndarray of shape (num_items,), dtype=float32
+        Extract item factors and interaction counts from a dense or sparse client upload object.
         """
-        # Handle dict or Pydantic model
         if hasattr(upload_data, "model_dump"):
             data = upload_data.model_dump()
         elif hasattr(upload_data, "dict"):
@@ -249,14 +237,34 @@ class FederatedAggregator:
         else:
             raise TypeError(f"Unsupported upload data type: {type(upload_data)}")
 
-        # Extract factors with alias fallback
+        # Support sparse upload payload (observed_indices + sparse_item_factors + sparse_item_counts)
+        if data.get("is_sparse") or (
+            data.get("observed_indices") is not None and data.get("sparse_item_factors") is not None
+        ):
+            obs_idx = np.asarray(data["observed_indices"], dtype=np.int32)
+            sp_factors = np.asarray(data["sparse_item_factors"], dtype=np.float32)
+            sp_counts = np.asarray(data["sparse_item_counts"], dtype=np.float32)
+
+            if len(obs_idx) != len(sp_factors) or len(obs_idx) != len(sp_counts):
+                raise ValueError(f"Client {client_id} sparse upload length mismatch")
+            if len(obs_idx) > 0 and sp_factors.shape[1] != self.latent_dim:
+                raise ValueError(
+                    f"Client {client_id} invalid sparse latent dim {sp_factors.shape[1]}; expected {self.latent_dim}"
+                )
+
+            factors = np.zeros((self.num_items, self.latent_dim), dtype=np.float32)
+            counts = np.zeros(self.num_items, dtype=np.float32)
+            if len(obs_idx) > 0:
+                factors[obs_idx] = sp_factors
+                counts[obs_idx] = sp_counts
+            return factors, counts
+
         raw_factors = data.get("item_factors")
         if raw_factors is None:
             raw_factors = data.get("factors")
         if raw_factors is None:
             raise KeyError(f"Client {client_id} upload missing 'item_factors' or 'factors'")
 
-        # Extract counts with alias fallback
         raw_counts = data.get("item_counts")
         if raw_counts is None:
             raw_counts = data.get("counts")
@@ -284,25 +292,12 @@ class FederatedAggregator:
     ) -> np.ndarray:
         """
         Aggregate client item factor uploads for round_num and update server state.
-
-        Parameters
-        ----------
-        round_num : int
-            Communication round being aggregated (1..20).
-        client_uploads : Dict[int, Any]
-            Dictionary of client uploads {client_id: upload_payload}.
-
-        Returns
-        -------
-        np.ndarray
-            New aggregated global item factors V^(t) of shape (num_items, latent_dim).
         """
         with self._lock:
             r = int(round_num)
             if len(client_uploads) == 0:
                 raise ValueError(f"Cannot aggregate round {r} with 0 client uploads")
 
-            # Parse factors and counts from all participating clients
             factors_list: List[np.ndarray] = []
             counts_list: List[np.ndarray] = []
 
@@ -312,22 +307,20 @@ class FederatedAggregator:
                 counts_list.append(c)
 
             K = len(factors_list)
-            all_factors = np.stack(factors_list, axis=0)  # Shape: (K, num_items, latent_dim)
-            all_counts = np.stack(counts_list, axis=0)    # Shape: (K, num_items)
+            all_factors = np.stack(factors_list, axis=0)
+            all_counts = np.stack(counts_list, axis=0)
 
-            # Total interactions per item across all clients
-            total_counts = np.sum(all_counts, axis=0)      # Shape: (num_items,)
+            total_counts = np.sum(all_counts, axis=0)
             observed_mask = total_counts > 0.0
 
-            # Previous round factors
             prev_factors = self._global_factors.copy()
+            prev_raw = self._raw_factors.copy()
 
-            # Compute empirical weighted average: sum(n_{k,i} * V_{k,i}) / sum(n_{k,i})
-            # Weighted sum: shape (num_items, latent_dim)
             weighted_sum = np.sum(all_counts[:, :, None] * all_factors, axis=0)
 
             raw_empirical_mean = np.zeros_like(prev_factors)
             raw_empirical_mean[observed_mask] = weighted_sum[observed_mask] / total_counts[observed_mask, None]
+            raw_empirical_mean[~observed_mask] = prev_raw[~observed_mask]
 
             # ----------------------------------------------------------------------
             # Phase 1: Warmup Vanilla FedAvg (Rounds 1-5)
@@ -335,31 +328,43 @@ class FederatedAggregator:
             if r <= 5:
                 self._current_phase = PHASE_WARMUP
                 new_factors = np.zeros_like(prev_factors)
-                # For observed items: count-weighted average
                 new_factors[observed_mask] = raw_empirical_mean[observed_mask]
-                # For unobserved items across all clients: retain previous round factors
                 new_factors[~observed_mask] = prev_factors[~observed_mask]
 
                 self._global_factors = new_factors.astype(np.float32)
+                self._raw_factors = self._global_factors.copy()
 
                 # ------------------------------------------------------------------
-                # Phase 2 Transition Post-Round 5: Leiden Clustering
+                # Phase 2 Transition Post-Round 5: Mean-Centered Leiden Clustering
                 # ------------------------------------------------------------------
                 if r == 5:
                     logger.info("Triggering Phase 2 Leiden Community Detection on Round 5 factors...")
-                    clustering_res = self.leiden_engine.detect_communities(self._global_factors)
+                    clustering_res = self.leiden_engine.detect_communities(
+                        self._global_factors,
+                        center_for_similarity=True,
+                        observed_mask=observed_mask,
+                    )
                     self._community_map = clustering_res["community_map"]
                     self._centroids = clustering_res["centroids"]
                     self._num_communities = clustering_res["num_communities"]
                     self._clustering_metadata = clustering_res
                     self._current_phase = PHASE_LEIDEN_TRANSITION
+
+                    # Anchor globally unobserved items immediately to their community centroids
+                    if np.any(~observed_mask):
+                        for item_id in np.where(~observed_mask)[0]:
+                            comm_id = self._community_map.get(int(item_id), 0)
+                            self._global_factors[item_id] = self._centroids[comm_id]
+                            self._raw_factors[item_id] = self._centroids[comm_id]
+
                     logger.info(
-                        "Phase 2 Complete: Discovered %d item communities. Ready for Phase 3 shrinkage.",
+                        "Phase 2 Complete: Discovered %d item communities (Modularity: %.4f). Ready for Phase 3 shrinkage.",
                         self._num_communities,
+                        clustering_res["modularity"],
                     )
 
-                # ATOMIC COMMIT: Publish to history only AFTER community artifacts are fully generated!
                 self._factors_history[r] = self._global_factors.copy()
+                self._training_factors_history[r] = self._raw_factors.copy()
                 self._current_round = r
 
                 logger.info(
@@ -379,10 +384,13 @@ class FederatedAggregator:
             else:
                 self._current_phase = PHASE_SHRINKAGE
 
-                # Fallback if clustering was not executed previously
                 if self._community_map is None or self._centroids is None:
                     logger.warning("Phase 3 reached without Leiden clustering; executing now...")
-                    clustering_res = self.leiden_engine.detect_communities(prev_factors)
+                    clustering_res = self.leiden_engine.detect_communities(
+                        prev_factors,
+                        center_for_similarity=True,
+                        observed_mask=observed_mask,
+                    )
                     self._community_map = clustering_res["community_map"]
                     self._centroids = clustering_res["centroids"]
                     self._num_communities = clustering_res["num_communities"]
@@ -394,18 +402,17 @@ class FederatedAggregator:
                     comm = self._community_map.get(i, 0)
                     centroid_matrix[i] = self._centroids[comm]
 
-                # Vectorized Community Shrinkage calculation:
-                # v_i = [N_i / (N_i + gamma)] * v_i_raw + [gamma / (N_i + gamma)] * mu_{C(i)}
-                # If N_i == 0: v_i = mu_{C(i)}
-                N_i = total_counts[:, None]  # Shape: (num_items, 1)
-                denom = N_i + self.gamma
+                # Effective shrinkage parameter with decay (equals self.gamma exactly at r=6)
+                eff_gamma = self.gamma * (self.gamma_decay ** max(0, r - 6))
+
+                N_i = total_counts[:, None]
+                denom = N_i + eff_gamma
                 valid_mask = denom > 0.0
                 weights_raw = np.zeros_like(N_i)
                 weights_centroid = np.zeros_like(N_i)
                 weights_raw[valid_mask] = N_i[valid_mask] / denom[valid_mask]
-                weights_centroid[valid_mask] = self.gamma / denom[valid_mask]
+                weights_centroid[valid_mask] = eff_gamma / denom[valid_mask]
 
-                # For unobserved items, raw_empirical_mean is replaced with centroid to avoid zeros
                 item_raw_vectors = np.where(observed_mask[:, None], raw_empirical_mean, centroid_matrix)
 
                 new_factors = weights_raw * item_raw_vectors + weights_centroid * centroid_matrix
@@ -414,21 +421,23 @@ class FederatedAggregator:
                     new_factors[unobserved_global] = prev_factors[unobserved_global]
 
                 self._global_factors = new_factors.astype(np.float32)
+                self._raw_factors = item_raw_vectors.astype(np.float32)
 
-                # Dynamic centroid update for round t BEFORE publishing history
+                # Dynamic centroid update from uncompounded observed item vectors
                 self._centroids = self.leiden_engine.compute_centroids(
-                    self._global_factors,
+                    self._raw_factors,
                     self._community_map,
+                    observed_mask=observed_mask,
                 )
 
-                # ATOMIC COMMIT: Publish to history only AFTER updated centroids are ready!
                 self._factors_history[r] = self._global_factors.copy()
+                self._training_factors_history[r] = self._raw_factors.copy()
                 self._current_round = r
 
                 logger.info(
-                    "Aggregated Round %d [Phase 3 Shrinkage gamma=%.1f] across %d clients. Updated %d centroids.",
+                    "Aggregated Round %d [Phase 3 Shrinkage eff_gamma=%.2f] across %d clients. Updated %d centroids.",
                     r,
-                    self.gamma,
+                    eff_gamma,
                     K,
                     len(self._centroids),
                 )
@@ -443,9 +452,11 @@ class FederatedAggregator:
         """Reset aggregator to initial Round 0 seed state."""
         with self._lock:
             self._global_factors = self._initial_seed_factors.copy()
+            self._raw_factors = self._initial_seed_factors.copy()
             self._current_round = 0
             self._current_phase = PHASE_WARMUP
             self._factors_history = {0: self._initial_seed_factors.copy()}
+            self._training_factors_history = {0: self._initial_seed_factors.copy()}
             self._community_map = None
             self._centroids = None
             self._num_communities = None
