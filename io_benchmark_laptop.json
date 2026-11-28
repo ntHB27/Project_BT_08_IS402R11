@@ -1,0 +1,247 @@
+{
+  "machine": {
+    "label": "laptop",
+    "hostname": "kiens-MacBook-Pro.local",
+    "os": "Darwin 24.6.0",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpu_count": 8,
+    "python": "3.14.0",
+    "numpy": "2.5.3",
+    "time": "2026-11-28 14:14:31"
+  },
+  "storage": [
+    {
+      "client": 1,
+      "format": "SQLite (+index)",
+      "rows": 36000,
+      "bytes": 1069056,
+      "write_ms": 45.598,
+      "read_ms": 16.645
+    },
+    {
+      "client": 1,
+      "format": "CSV",
+      "rows": 36000,
+      "bytes": 783887,
+      "write_ms": 30.892,
+      "read_ms": 4.445
+    },
+    {
+      "client": 1,
+      "format": "JSON",
+      "rows": 36000,
+      "bytes": 2619854,
+      "write_ms": 45.27,
+      "read_ms": 35.617
+    },
+    {
+      "client": 1,
+      "format": "NPZ (columns, compressed)",
+      "rows": 36000,
+      "bytes": 126877,
+      "write_ms": 27.278,
+      "read_ms": 0.208
+    },
+    {
+      "client": 1,
+      "format": "CSR sparse (.npz)",
+      "rows": 36000,
+      "bytes": 63698,
+      "write_ms": 15.266,
+      "read_ms": 0.58
+    }
+  ],
+  "access": [
+    {
+      "client": 1,
+      "ratings": 36000,
+      "db_bytes": 2428928,
+      "sqlite_to_arrays_ms": 24.886,
+      "sqlite_to_csr_ms": 27.894,
+      "csr_memory_bytes": 291776,
+      "dense_memory_bytes": 6344504,
+      "density_pct": 2.27
+    },
+    {
+      "client": 2,
+      "ratings": 24000,
+      "db_bytes": 1613824,
+      "sqlite_to_arrays_ms": 18.115,
+      "sqlite_to_csr_ms": 18.35,
+      "csr_memory_bytes": 195776,
+      "dense_memory_bytes": 6344504,
+      "density_pct": 1.513
+    },
+    {
+      "client": 3,
+      "ratings": 14400,
+      "db_bytes": 974848,
+      "sqlite_to_arrays_ms": 11.252,
+      "sqlite_to_csr_ms": 10.033,
+      "csr_memory_bytes": 118976,
+      "dense_memory_bytes": 6344504,
+      "density_pct": 0.908
+    },
+    {
+      "client": 4,
+      "ratings": 5600,
+      "db_bytes": 401408,
+      "sqlite_to_arrays_ms": 4.741,
+      "sqlite_to_csr_ms": 6.974,
+      "csr_memory_bytes": 48576,
+      "dense_memory_bytes": 6344504,
+      "density_pct": 0.353
+    }
+  ],
+  "payload": [
+    {
+      "client": 1,
+      "format": "Dense JSON",
+      "bytes": 1225539,
+      "encode_ms": 20.139,
+      "decode_ms": 12.005,
+      "observed_items": 1573
+    },
+    {
+      "client": 1,
+      "format": "Dense JSON + gzip",
+      "bytes": 505736,
+      "encode_ms": 125.237,
+      "decode_ms": 13.164,
+      "observed_items": 1573
+    },
+    {
+      "client": 1,
+      "format": "Sparse JSON",
+      "bytes": 1154472,
+      "encode_ms": 18.405,
+      "decode_ms": 10.582,
+      "observed_items": 1573
+    },
+    {
+      "client": 1,
+      "format": "Sparse JSON + gzip",
+      "bytes": 476872,
+      "encode_ms": 117.438,
+      "decode_ms": 11.932,
+      "observed_items": 1573
+    },
+    {
+      "client": 1,
+      "format": "Binary float32 (.npy)",
+      "bytes": 215424,
+      "encode_ms": 0.014,
+      "decode_ms": 0.041,
+      "observed_items": 1573
+    },
+    {
+      "client": 1,
+      "format": "Binary float16 (.npy)",
+      "bytes": 107776,
+      "encode_ms": 0.017,
+      "decode_ms": 0.034,
+      "observed_items": 1573
+    },
+    {
+      "client": 4,
+      "format": "Dense JSON",
+      "bytes": 1227004,
+      "encode_ms": 19.696,
+      "decode_ms": 11.336,
+      "observed_items": 811
+    },
+    {
+      "client": 4,
+      "format": "Dense JSON + gzip",
+      "bytes": 504837,
+      "encode_ms": 125.372,
+      "decode_ms": 12.797,
+      "observed_items": 811
+    },
+    {
+      "client": 4,
+      "format": "Sparse JSON",
+      "bytes": 595857,
+      "encode_ms": 10.373,
+      "decode_ms": 6.1,
+      "observed_items": 811
+    },
+    {
+      "client": 4,
+      "format": "Sparse JSON + gzip",
+      "bytes": 246204,
+      "encode_ms": 64.121,
+      "decode_ms": 6.255,
+      "observed_items": 811
+    },
+    {
+      "client": 4,
+      "format": "Binary float32 (.npy)",
+      "bytes": 215424,
+      "encode_ms": 0.017,
+      "decode_ms": 0.041,
+      "observed_items": 811
+    },
+    {
+      "client": 4,
+      "format": "Binary float16 (.npy)",
+      "bytes": 107776,
+      "encode_ms": 0.022,
+      "decode_ms": 0.024,
+      "observed_items": 811
+    }
+  ],
+  "network": {
+    "server": "http://20.205.138.153:8000",
+    "health_ms_median": 106.85,
+    "health_ms_p95": 115.76,
+    "health_ms_min": 102.96,
+    "downloads": [
+      {
+        "what": "GET global V (round 0)",
+        "gzip": false,
+        "wire_bytes": 1102313,
+        "body_bytes": 1102313,
+        "ms_median": 445.26
+      },
+      {
+        "what": "GET global V (round 0)",
+        "gzip": true,
+        "wire_bytes": 493214,
+        "body_bytes": 1102313,
+        "ms_median": 565.71
+      }
+    ],
+    "recommend_api_ms_median": 108.46
+  },
+  "compute": {
+    "local_round": [
+      {
+        "client": 1,
+        "ratings": 36000,
+        "local_round_5_epochs_ms": 148.71
+      },
+      {
+        "client": 2,
+        "ratings": 24000,
+        "local_round_5_epochs_ms": 100.062
+      },
+      {
+        "client": 3,
+        "ratings": 14400,
+        "local_round_5_epochs_ms": 61.168
+      },
+      {
+        "client": 4,
+        "ratings": 5600,
+        "local_round_5_epochs_ms": 24.546
+      }
+    ],
+    "fed_lccf_full_run": {
+      "rounds": 20,
+      "seconds": 2.434,
+      "global_rmse": 0.9266
+    }
+  }
+}
