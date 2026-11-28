@@ -1,6 +1,6 @@
 # Đo đạc hiệu năng đọc ghi, truyền tải và tính toán
 
-> Phục vụ rubric **1.3** (so sánh tốc độ máy chủ truyền thống và cloud), **3.1** (tốc độ đọc ghi), **3.4** (giải pháp tối ưu lưu trữ và tốc độ đọc ghi).
+> Phục vụ rubric **1.3** (so sánh tốc độ máy chủ truyền thống và cloud), **3.1** (tốc độ đọc ghi), **3.3** (độ trễ khi đặt server ở region khác, mục 9), **3.4** (giải pháp tối ưu lưu trữ và tốc độ đọc ghi).
 > Toàn bộ số liệu trong mục này sinh ra từ script [`orchestrator/io_benchmark.py`](../orchestrator/io_benchmark.py) và có thể chạy lại bằng các lệnh ở mục 4. Kết quả thô: [`io_benchmark_laptop.json`](../io_benchmark_laptop.json), [`io_benchmark_azure-vm.json`](../io_benchmark_azure-vm.json).
 
 ---
@@ -14,6 +14,7 @@
 | Gói ma trận V mỗi rạp gửi lên cloud nặng bao nhiêu, có cách nào nhẹ hơn? | 3.4 | [3] Gói dữ liệu gửi lên |
 | Gọi server trên cloud nhanh hay chậm, nén gzip có giúp ích không? | 3.1 | [4] Mạng |
 | Cùng một công việc, laptop hay Azure VM chạy nhanh hơn? | 1.3 | [5] Tính toán |
+| Đặt server ở region xa hơn thì hệ thống chậm đi bao nhiêu? | 3.3 | Mục 9 (script riêng) |
 
 ---
 
@@ -196,10 +197,127 @@ Kết quả thô của mỗi máy nằm trong `io_benchmark_laptop.json` và `io
 | Gửi V dạng **thưa** (chỉ phim có người xem) | ✅ Có tùy chọn `--sparse-upload` | Rạp 4 giảm từ 1198 KB xuống 582 KB (không dùng chung được với DP) |
 | **Tắt gzip hoặc giảm mức nén** trên server | 🔧 Đề xuất | Tải V trong cloud 165 ms → 6 ms |
 | Gửi V dạng **nhị phân float16** thay vì JSON | 🔧 Đề xuất | 1197 KB → 105 KB (nhỏ hơn 11 lần), đóng gói gần như tức thời |
-| Đặt server ở **region gần các rạp** | 🔧 Đề xuất, đo ở mục 3.3 | Độ trễ là thành phần lớn nhất của mỗi round |
+| Đặt server ở **region gần các rạp** | ✅ Đã chọn East Asia | Central India chậm hơn **29%** cho 20 round (mục 9) |
 
 ## 8. Hạn chế của phép đo
 
 - Dữ liệu nhỏ (khoảng 5 MB) nên các phép đo đọc ghi ở mức mili giây, dễ bị ảnh hưởng bởi việc máy đang bận. Đã giảm ảnh hưởng bằng cách chạy 7 lần và lấy trung vị.
-- Phép đo mạng trên VM dùng `localhost`, chỉ thể hiện chi phí xử lý của server, không có độ trễ mạng. Độ trễ giữa các region được đo riêng ở mục 3.3.
+- Phép đo mạng trên VM dùng `localhost`, chỉ thể hiện chi phí xử lý của server, không có độ trễ mạng. Độ trễ giữa các region được đo riêng ở mục 9.
 - Laptop và VM khác kiến trúc CPU (arm64 và x86_64) và phiên bản Python (3.14 và 3.12), nên so sánh phản ánh **cấu hình cụ thể** chứ không phải mọi laptop và mọi VM.
+
+---
+
+## 9. Độ trễ khi đặt server ở region khác — rubric 3.3
+
+### 9.1. Thiết kế thí nghiệm
+
+- **Câu hỏi:** cùng 4 rạp ở Việt Nam, đặt server tổng hợp ở region xa hơn thì mỗi round federated chậm đi bao nhiêu?
+- **Hai server giống hệt nhau**, chỉ khác region:
+
+| | Server 1 (đang dùng) | Server 2 (dựng để thí nghiệm) |
+|---|---|---|
+| Region | **East Asia** (Hong Kong) | **Central India** (Pune) |
+| VM | Standard B2s v2, Ubuntu 24.04 | Standard B2s v2, Ubuntu 24.04 |
+| Code | Cùng commit trên `main` | Cùng commit trên `main` |
+| Phía client | Laptop ở Việt Nam chạy 4 rạp | Như bên trái |
+
+- **Lý do chọn Central India:** gói Azure for Students chỉ cho phép một số region (chính sách *Allowed resource deployment regions*): Central India, East Asia, India South Central, Japan East, Korea Central. Central India là region xa Việt Nam nhất trong danh sách này. West Europe bị chính sách chặn.
+- **Đo cùng thời điểm** (cách nhau 1 phút), **cùng cấu hình train** (20 round, 5 epoch mỗi round, DP σ = 0.05, τ = 5, cùng seed), nên khác biệt chỉ đến từ vị trí server.
+
+### 9.2. Dựng server ở region thứ hai
+
+Tạo VM trên Azure Portal (*Virtual machines → Create*), Resource Group `Fedlccf_group`, region Central India, size B2s v2, xác thực bằng SSH public key. Ở tab **Advanced → Custom data**, dán script [`deploy/azure_vm_custom_data.sh`](../deploy/azure_vm_custom_data.sh): khi VM khởi động lần đầu, script tự cài Python, clone repo, cài thư viện và chạy server thành service systemd ở port 8000. Sau khi tạo, mở inbound port 8000 trong *Networking*.
+
+```bash
+# deploy/azure_vm_custom_data.sh (rút gọn)
+apt-get install -y python3-venv git
+sudo -u azureuser bash -c 'git clone https://github.com/ntHB27/Project_BT_08_IS402R11.git app && cd app \
+    && python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt'
+# tạo /etc/systemd/system/fedlccf-server.service chạy: python -m cloud_server.server --host 0.0.0.0 --port 8000
+systemctl enable --now fedlccf-server
+```
+
+Server sẵn sàng khoảng 8 phút sau khi tạo VM (thời gian cài thư viện). Đo xong, VM test được **xóa** cùng ổ đĩa, card mạng, IP, NSG và VNet để không tốn credit.
+
+**Hạn chế gặp phải với gói Azure for Students:** tài khoản chỉ có quyền ở cấp Resource Group nên không tạo được Resource Group mới; tính năng auto-shutdown không bật được (thiếu quyền đăng ký `Microsoft.DevTestLab` ở cấp subscription); chỉ được chọn 5 region châu Á.
+
+### 9.3. Pipeline đo và code
+
+```
+Laptop (4 rạp, Việt Nam)
+  ├─ region_latency.py --server eastasia=...  --server centralindia=...
+  │    với mỗi server:
+  │      [a] measure_network  : GET /health ×30, GET V (1.1 MB, không nén) ×7
+  │      [b] run_training     : chạy 4 client_agent thật, 20 round, tới server đó
+  │                             → đọc log: "Round r/20 ... Train=x s | Total=y s"
+  └─→ region_latency.json + region_latency.png + region_latency_rounds.png
+```
+
+Script: [`orchestrator/region_latency.py`](../orchestrator/region_latency.py).
+
+- **[a] Mạng** dùng lại hàm `http_get` của `io_benchmark.py` (bấm giờ bằng `time.perf_counter()`, lấy trung vị).
+- **[b] Train** khởi chạy 4 tiến trình `client_ml.client_agent` thật, giống hệt khi vận hành, và đọc thời gian mỗi round từ log của client:
+
+```python
+# orchestrator/region_latency.py
+ROUND_RE = re.compile(r"Client (\d) \[Round (\d+)/\d+\].*Train=([\d.]+)s \| Total=([\d.]+)s")
+...
+# Một round kết thúc khi rạp chậm nhất nhận được V mới: lấy Total lớn nhất của 4 rạp trong round đó
+round_total = [max(x["total"] for x in per_round[r]) for r in sorted(per_round)]
+round_train = [max(x["train"] for x in per_round[r]) for r in sorted(per_round)]
+comm = [t - tr for t, tr in zip(round_total, round_train)]   # truyền dữ liệu + chờ đồng bộ
+```
+
+`Total` của mỗi round do client tự đo, gồm: train cục bộ, gửi V lên, chờ server đủ 4/4 rạp, tải V toàn cục về. `Total − Train` là phần tốn cho **truyền dữ liệu và chờ đồng bộ**.
+
+- Script kiểm tra mỗi server đang ở round 1 trước khi chạy (server phải vừa khởi động lại), để các lần đo bắt đầu như nhau.
+- Model của các rạp được lưu vào thư mục tạm nên không ảnh hưởng hệ thống đang chạy.
+
+### 9.4. Cách chạy lại
+
+```bash
+# Trên mỗi VM: đưa server về round 1
+sudo systemctl restart fedlccf-server
+
+# Trên máy đóng vai 4 rạp
+python -m orchestrator.region_latency \
+    --server eastasia=http://<IP East Asia>:8000 \
+    --server centralindia=http://<IP Central India>:8000 \
+    --rounds 20 --dp-sigma 0.05 --dp-count-sigma 5
+```
+
+Có thể truyền thêm bao nhiêu `--server` tùy ý. Thêm `--skip-training` để chỉ đo mạng.
+
+### 9.5. Kết quả
+
+Số liệu gốc: [`region_latency.json`](../region_latency.json), đo ngày 28/11/2026.
+
+| Phép đo | East Asia (Hong Kong) | Central India (Pune) | Central India / East Asia |
+|---|---:|---:|---:|
+| Độ trễ `/health`: trung vị (p95) | **108.3 ms** (118.3) | **169.5 ms** (183.2) | ×1.57 |
+| Tải V toàn cục 1.1 MB (trung vị) | 442.7 ms | 676.6 ms | ×1.53 |
+| Thời gian 1 round (trung vị) | 3.01 s | 3.51 s | ×1.17 |
+| Trong đó: train cục bộ | 0.24 s | 0.29 s | gần bằng |
+| Trong đó: truyền dữ liệu + chờ đồng bộ | 2.77 s | 3.25 s | ×1.17 |
+| **Tổng 20 round** | **51.7 s** | **66.7 s** | **×1.29** |
+| RMSE cuối (Rạp 1 / 2 / 3 / 4) | 1.0526 / 1.0424 / 1.0378 / 0.9643 | **giống hệt** | – |
+
+![Độ trễ theo region](../region_latency.png)
+
+![Thời gian từng round theo region](../region_latency_rounds.png)
+
+### 9.6. Phân tích
+
+1. **Server ở xa thì chậm hơn rõ rệt:** độ trễ mỗi request tăng 57%, tổng thời gian train 20 round tăng 29% (thêm 15 giây).
+2. **Phần lớn thời gian mỗi round là truyền dữ liệu và chờ**, không phải tính toán: khoảng 2.8–3.3 s so với 0.25 s train. Vì vậy vị trí server (độ trễ mạng) ảnh hưởng trực tiếp tới tốc độ cả hệ thống.
+3. **Region không ảnh hưởng độ chính xác:** RMSE của hai lần train trùng khớp tới 4 chữ số thập phân, vì thuật toán và dữ liệu giống nhau, chỉ đường truyền khác.
+4. **Region xa kém ổn định hơn:** ở lần đo thử đầu tiên tới Central India, từ round 15 mạng bị nghẽn tạm thời và mỗi round kéo dài khoảng 14 s (không có lỗi trong log, đo lại mạng ngay sau đó thì đã bình thường). Lần đo chính thức ở bảng trên không gặp hiện tượng này. Đường truyền dài đi qua nhiều chặng mạng hơn nên dễ bị dao động.
+5. **Kết luận chọn region:** đặt server ở **East Asia** là hợp lý nhất cho các rạp ở Việt Nam trong số region gói Students cho phép. Nếu triển khai thật, có thể cân nhắc **Southeast Asia (Singapore)** nếu được phép, hoặc đặt server ở region gần nơi có nhiều chi nhánh nhất.
+
+### 9.7. Hạn chế
+
+- Chỉ so được 2 region châu Á do chính sách của gói Students. Với region ở Mỹ hoặc châu Âu, chênh lệch dự kiến lớn hơn nhiều.
+- Thời gian mỗi round còn gồm thời gian **chờ đồng bộ** (server đợi đủ 4 rạp) và **chu kỳ hỏi lại** của client (`poll_interval` 1 s), nên `Total − Train` lớn hơn thời gian truyền thuần. Phần chờ này giống nhau ở hai region nên vẫn so sánh được.
+- Cả 4 rạp chạy trên cùng một laptop, chung một đường mạng. Trong thực tế mỗi rạp có đường truyền riêng.
+- Kết quả phụ thuộc mạng tại thời điểm đo. Hai region được đo liền nhau để giảm ảnh hưởng này.
+

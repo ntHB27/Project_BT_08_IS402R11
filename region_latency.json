@@ -1,0 +1,117 @@
+{
+  "rounds": 20,
+  "dp_sigma": 0.05,
+  "dp_count_sigma": 5.0,
+  "results": [
+    {
+      "region": "eastasia",
+      "url": "http://20.205.138.153:8000",
+      "time": "2026-11-28 15:54:44",
+      "network": {
+        "health_ms_median": 108.3,
+        "health_ms_p95": 118.3,
+        "health_ms_min": 102.3,
+        "download_v_ms_median": 442.7,
+        "download_v_bytes": 1102313
+      },
+      "training": {
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rounds_completed": 20,
+        "wall_seconds": 51.71,
+        "round_total_s_median": 3.005,
+        "round_total_s_mean": 3.111,
+        "round_train_s_median": 0.24,
+        "round_comm_s_median": 2.77,
+        "round_total_s": [
+          3.05,
+          3.47,
+          3.54,
+          2.49,
+          3.16,
+          3.7,
+          3.28,
+          4.85,
+          2.77,
+          3.07,
+          3.5,
+          2.7,
+          2.57,
+          2.81,
+          2.5,
+          2.83,
+          3.85,
+          2.96,
+          2.45,
+          2.66
+        ],
+        "client_rmse": {
+          "1": 1.0526,
+          "2": 1.0424,
+          "3": 1.0378,
+          "4": 0.9643
+        },
+        "logs": "/var/folders/fq/2jp75zjj1hsdtdlsx24m47640000gn/T/fedlccf-region-logs-0qrej2tf/eastasia"
+      }
+    },
+    {
+      "region": "centralindia",
+      "url": "http://20.204.47.225:8000",
+      "time": "2026-11-28 15:55:42",
+      "network": {
+        "health_ms_median": 169.5,
+        "health_ms_p95": 183.2,
+        "health_ms_min": 153.2,
+        "download_v_ms_median": 676.6,
+        "download_v_bytes": 1102313
+      },
+      "training": {
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rounds_completed": 20,
+        "wall_seconds": 66.67,
+        "round_total_s_median": 3.505,
+        "round_total_s_mean": 3.727,
+        "round_train_s_median": 0.29,
+        "round_comm_s_median": 3.25,
+        "round_total_s": [
+          6.07,
+          3.97,
+          3.47,
+          4.14,
+          3.93,
+          3.93,
+          3.69,
+          3.54,
+          3.1,
+          3.89,
+          3.31,
+          3.43,
+          3.05,
+          4.12,
+          3.05,
+          2.97,
+          5.13,
+          3.15,
+          3.33,
+          3.27
+        ],
+        "client_rmse": {
+          "1": 1.0526,
+          "2": 1.0424,
+          "3": 1.0378,
+          "4": 0.9643
+        },
+        "logs": "/var/folders/fq/2jp75zjj1hsdtdlsx24m47640000gn/T/fedlccf-region-logs-0qrej2tf/centralindia"
+      }
+    }
+  ]
+}
