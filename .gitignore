@@ -28,3 +28,9 @@ orchestrator/logs/*.log
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Trained model snapshots (contain each cinema's private U matrix, never commit)
+data/models/
+# SQLite WAL side files
+*.db-shm
+*.db-wal

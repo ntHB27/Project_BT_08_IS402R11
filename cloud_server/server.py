@@ -6,6 +6,8 @@ Exposes REST API endpoints coordinating the 20-round Federated Learning protocol
 2. POST /api/v1/fl/upload_factors              : Dense or sparse client factors upload.
 3. GET  /api/v1/fl/get_global_factors/{round}  : Global factor retrieval (GZip compressed).
 4. GET  /api/v1/fl/round_status                : Round barrier inspection and synchronization state.
+5. GET  /api/v1/model/...                      : Public recommendation API (see recommend_api.py).
+6. GET  /web/                                  : Movie recommendation web app (static).
 """
 
 import argparse
@@ -24,7 +26,8 @@ if _WORKSPACE_ROOT not in sys.path:
 from fastapi import Body, FastAPI, HTTPException, Path as FastAPIPath, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from cloud_server.aggregator import (
@@ -38,6 +41,9 @@ from cloud_server.barrier import (
     DEFAULT_EXPECTED_CLIENTS,
     RoundBarrierManager,
 )
+from cloud_server.recommend_api import create_recommend_router
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
 logger = logging.getLogger("fedlccf.server")
 
@@ -182,6 +188,18 @@ def create_app(
     app.state.aggregator = aggregator
     app.state.start_time = start_time
 
+    recommend_router, model_view = create_recommend_router(aggregator)
+    # Register routes flat (keeps app.routes a plain list of APIRoute with .path)
+    app.router.routes.extend(recommend_router.routes)
+    app.state.model_view = model_view
+
+    if os.path.isdir(WEB_DIR):
+        app.mount("/web", StaticFiles(directory=WEB_DIR, html=True), name="web")
+
+        @app.get("/", include_in_schema=False)
+        async def root_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/web/")
+
     # --------------------------------------------------------------------------
     # 1. Health Probe Endpoint
     # --------------------------------------------------------------------------
@@ -227,6 +245,7 @@ def create_app(
             aggregator.aggregate_round(round_num=round_num, client_uploads=uploads)
             barrier.mark_round_completed(round_num)
             barrier.set_current_round(round_num + 1)
+            model_view.save_snapshot()
 
         return FactorUploadResponse(
             status="accepted",
