@@ -14,6 +14,10 @@ Run it on a laptop and on the Azure VM, then compare:
   python -m orchestrator.io_benchmark --compare io_benchmark_laptop.json io_benchmark_azure-vm.json
 
 Only GET requests are sent: the benchmark never changes the server's training state.
+
+Cloud storage (rubric 3.1): if $ETL_STORAGE_CONNECTION holds the connection string of the ETL storage
+account, the same files are also uploaded to / downloaded from Azure Blob Storage (container `iobench`,
+blobs deleted afterwards). Needs `pip install azure-storage-blob`.
 """
 
 from __future__ import annotations
@@ -72,12 +76,14 @@ def read_ratings(db: Path) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ 1. storage formats
-def bench_storage(client_id: int, repeats: int) -> List[Dict[str, Any]]:
+def bench_storage(client_id: int, repeats: int, tmp: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Write/read one cinema's ratings in each format on the local disk. Files stay in `tmp`
+    (each row records its path) so bench_blob can reuse them."""
     src = DATA_DIR / f"client_{client_id}.db"
     arr = read_ratings(src)
     n = len(arr)
     out: List[Dict[str, Any]] = []
-    tmp = Path(tempfile.mkdtemp(prefix="fedlccf-io-"))
+    tmp = tmp or Path(tempfile.mkdtemp(prefix="fedlccf-io-"))
 
     def sqlite_write(p: Path) -> None:
         if p.exists():
@@ -139,8 +145,50 @@ def bench_storage(client_id: int, repeats: int) -> List[Dict[str, Any]]:
         wt = timed(lambda: w(p), max(1, repeats // 2))
         rt = timed(lambda: r(p), repeats)
         out.append({"client": client_id, "format": name, "rows": n, "bytes": p.stat().st_size,
-                    "write_ms": wt["ms_median"], "read_ms": rt["ms_median"]})
+                    "write_ms": wt["ms_median"], "read_ms": rt["ms_median"], "_path": p})
     return out
+
+
+# ------------------------------------------------------------------ 1b. cloud storage (Azure Blob)
+BLOB_CONN_ENV = "ETL_STORAGE_CONNECTION"
+BLOB_CONTAINER = "iobench"
+
+
+def bench_blob(storage_rows: List[Dict[str, Any]], repeats: int) -> Optional[Dict[str, Any]]:
+    """Upload / download the same files as bench_storage to Azure Blob Storage.
+
+    Uses the connection string in $ETL_STORAGE_CONNECTION (the ETL storage account). Blobs go to a
+    private container `iobench`; they are deleted afterwards. Returns None when the variable is unset.
+    """
+    conn = os.environ.get(BLOB_CONN_ENV)
+    if not conn:
+        return None
+    from azure.core.exceptions import ResourceExistsError
+    from azure.storage.blob import BlobServiceClient
+
+    svc = BlobServiceClient.from_connection_string(conn)
+    container = svc.get_container_client(BLOB_CONTAINER)
+    try:
+        container.create_container()
+    except ResourceExistsError:
+        pass
+
+    ping = [timed(lambda: container.get_container_properties(), 1)["ms_median"] for _ in range(max(repeats * 2, 10))]
+    rows: List[Dict[str, Any]] = []
+    try:
+        for s in storage_rows:
+            data = s["_path"].read_bytes()
+            blob = container.get_blob_client(f"{platform.node() or 'machine'}-{s['_path'].name}")
+            up = timed(lambda: blob.upload_blob(data, overwrite=True), max(1, repeats // 2))
+            down = timed(lambda: blob.download_blob().readall(), repeats)
+            assert len(down["_result"]) == len(data)
+            blob.delete_blob()
+            rows.append({"format": s["format"], "bytes": len(data),
+                         "upload_ms": up["ms_median"], "download_ms": down["ms_median"]})
+    finally:
+        svc.close()
+    return {"account": svc.account_name, "container": BLOB_CONTAINER,
+            "ping_ms_median": round(statistics.median(ping), 2), "files": rows}
 
 
 # ------------------------------------------------------------------ 2. data access
@@ -279,6 +327,14 @@ def print_report(rep: Dict[str, Any]) -> None:
     print(f"  {'format':28s} {'size KB':>9s} {'write ms':>10s} {'read ms':>9s}")
     for s in rep["storage"]:
         print(f"  {s['format']:28s} {s['bytes']/1024:9.1f} {s['write_ms']:10.2f} {s['read_ms']:9.2f}")
+    b = rep.get("blob")
+    if b:
+        print(f"\n[1b] Azure Blob Storage ({b['account']}/{b['container']}), ping median {b['ping_ms_median']} ms")
+        print(f"  {'format':28s} {'size KB':>9s} {'upload ms':>10s} {'download ms':>12s}")
+        for f in b["files"]:
+            print(f"  {f['format']:28s} {f['bytes']/1024:9.1f} {f['upload_ms']:10.2f} {f['download_ms']:12.2f}")
+    else:
+        print(f"\n[1b] Azure Blob Storage: skipped (set ${BLOB_CONN_ENV} to measure)")
     print("\n[2] Data access per cinema")
     print(f"  {'client':6s} {'ratings':>8s} {'DB KB':>8s} {'->arrays ms':>12s} {'->CSR ms':>9s} {'CSR KB':>8s} {'dense KB':>9s} {'density%':>9s}")
     for a in rep["access"]:
@@ -316,6 +372,9 @@ def compare(paths: List[str], out_png: Path, out_md: Optional[Path] = None) -> N
     def storage(fmt_prefix: str, key: str) -> Callable[[Dict[str, Any]], float]:
         return lambda r: next(s for s in r["storage"] if s["format"].startswith(fmt_prefix))[key]
 
+    def blob(fmt_prefix: str, key: str) -> Callable[[Dict[str, Any]], Optional[float]]:
+        return lambda r: next((f[key] for f in (r.get("blob") or {}).get("files", []) if f["format"].startswith(fmt_prefix)), None)
+
     def download(gz: bool) -> Callable[[Dict[str, Any]], Optional[float]]:
         return lambda r: next((d["ms_median"] for d in (r.get("network") or {}).get("downloads", []) if d["gzip"] == gz), None)
 
@@ -324,6 +383,9 @@ def compare(paths: List[str], out_png: Path, out_md: Optional[Path] = None) -> N
         ("Đọc ghi dữ liệu", "Đọc SQLite (Rạp 1)", "ms", storage("SQLite", "read_ms")),
         ("Đọc ghi dữ liệu", "Ghi SQLite (Rạp 1)", "ms", storage("SQLite", "write_ms")),
         ("Đọc ghi dữ liệu", "SQLite → ma trận CSR (Rạp 1)", "ms", lambda r: r["access"][0]["sqlite_to_csr_ms"]),
+        ("Blob Storage", "Ghi SQLite lên Blob (Rạp 1)", "ms", blob("SQLite", "upload_ms")),
+        ("Blob Storage", "Đọc SQLite từ Blob (Rạp 1)", "ms", blob("SQLite", "download_ms")),
+        ("Blob Storage", "Đọc CSR từ Blob (Rạp 1)", "ms", blob("CSR", "download_ms")),
         ("Tính toán", "Train 1 round Rạp 1 (5 epoch)", "ms", lambda r: r["compute"]["local_round"][0]["local_round_5_epochs_ms"]),
         ("Tính toán", "Fed-LCCF 20 round", "s", lambda r: r["compute"]["fed_lccf_full_run"]["seconds"]),
         ("Tính toán", "Nén V bằng gzip", "ms", lambda r: next(p for p in r["payload"] if p["client"] == 1 and p["format"] == "Dense JSON + gzip")["encode_ms"]),
@@ -402,7 +464,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     rep: Dict[str, Any] = {"machine": machine_info(args.label)}
-    rep["storage"] = bench_storage(1, args.repeats)
+    storage = bench_storage(1, args.repeats)
+    rep["storage"] = [strip(s) for s in storage]
+    rep["blob"] = bench_blob(storage, args.repeats)
     rep["access"] = bench_access(args.repeats)
     rep["payload"] = bench_payload(args.repeats)
     rep["network"] = bench_network(args.server_url, args.repeats) if args.server_url else None
