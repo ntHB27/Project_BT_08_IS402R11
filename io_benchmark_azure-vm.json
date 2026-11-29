@@ -8,7 +8,7 @@
     "cpu_count": 2,
     "python": "3.12.3",
     "numpy": "2.5.3",
-    "time": "2026-11-28 16:08:24"
+    "time": "2026-11-29 04:12:04"
   },
   "storage": [
     {
@@ -16,49 +16,86 @@
       "format": "SQLite (+index)",
       "rows": 36000,
       "bytes": 1069056,
-      "write_ms": 96.245,
-      "read_ms": 24.244
+      "write_ms": 97.36,
+      "read_ms": 22.228
     },
     {
       "client": 1,
       "format": "CSV",
       "rows": 36000,
       "bytes": 783887,
-      "write_ms": 60.734,
-      "read_ms": 6.302
+      "write_ms": 59.577,
+      "read_ms": 6.708
     },
     {
       "client": 1,
       "format": "JSON",
       "rows": 36000,
       "bytes": 2619854,
-      "write_ms": 70.296,
-      "read_ms": 25.49
+      "write_ms": 72.31,
+      "read_ms": 26.503
     },
     {
       "client": 1,
       "format": "NPZ (columns, compressed)",
       "rows": 36000,
       "bytes": 126877,
-      "write_ms": 30.559,
-      "read_ms": 0.463
+      "write_ms": 30.771,
+      "read_ms": 0.445
     },
     {
       "client": 1,
       "format": "CSR sparse (.npz)",
       "rows": 36000,
       "bytes": 63698,
-      "write_ms": 17.887,
-      "read_ms": 1.397
+      "write_ms": 17.897,
+      "read_ms": 1.353
     }
   ],
+  "blob": {
+    "account": "fedlccfetl1502",
+    "container": "iobench",
+    "ping_ms_median": 4.35,
+    "files": [
+      {
+        "format": "SQLite (+index)",
+        "bytes": 1069056,
+        "upload_ms": 35.696,
+        "download_ms": 14.186
+      },
+      {
+        "format": "CSV",
+        "bytes": 783887,
+        "upload_ms": 31.391,
+        "download_ms": 11.433
+      },
+      {
+        "format": "JSON",
+        "bytes": 2619854,
+        "upload_ms": 59.357,
+        "download_ms": 21.018
+      },
+      {
+        "format": "NPZ (columns, compressed)",
+        "bytes": 126877,
+        "upload_ms": 10.438,
+        "download_ms": 5.435
+      },
+      {
+        "format": "CSR sparse (.npz)",
+        "bytes": 63698,
+        "upload_ms": 8.453,
+        "download_ms": 5.212
+      }
+    ]
+  },
   "access": [
     {
       "client": 1,
       "ratings": 36000,
       "db_bytes": 2428928,
-      "sqlite_to_arrays_ms": 30.619,
-      "sqlite_to_csr_ms": 32.488,
+      "sqlite_to_arrays_ms": 28.843,
+      "sqlite_to_csr_ms": 30.444,
       "csr_memory_bytes": 291776,
       "dense_memory_bytes": 6344504,
       "density_pct": 2.27
@@ -67,8 +104,8 @@
       "client": 2,
       "ratings": 24000,
       "db_bytes": 1613824,
-      "sqlite_to_arrays_ms": 21.313,
-      "sqlite_to_csr_ms": 22.331,
+      "sqlite_to_arrays_ms": 19.25,
+      "sqlite_to_csr_ms": 20.249,
       "csr_memory_bytes": 195776,
       "dense_memory_bytes": 6344504,
       "density_pct": 1.513
@@ -77,8 +114,8 @@
       "client": 3,
       "ratings": 14400,
       "db_bytes": 974848,
-      "sqlite_to_arrays_ms": 12.288,
-      "sqlite_to_csr_ms": 12.822,
+      "sqlite_to_arrays_ms": 11.654,
+      "sqlite_to_csr_ms": 12.24,
       "csr_memory_bytes": 118976,
       "dense_memory_bytes": 6344504,
       "density_pct": 0.908
@@ -87,8 +124,8 @@
       "client": 4,
       "ratings": 5600,
       "db_bytes": 401408,
-      "sqlite_to_arrays_ms": 4.674,
-      "sqlite_to_csr_ms": 5.053,
+      "sqlite_to_arrays_ms": 4.74,
+      "sqlite_to_csr_ms": 5.16,
       "csr_memory_bytes": 48576,
       "dense_memory_bytes": 6344504,
       "density_pct": 0.353
@@ -99,32 +136,32 @@
       "client": 1,
       "format": "Dense JSON",
       "bytes": 1225539,
-      "encode_ms": 25.425,
-      "decode_ms": 14.19,
+      "encode_ms": 25.28,
+      "decode_ms": 14.338,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Dense JSON + gzip",
       "bytes": 505736,
-      "encode_ms": 188.172,
-      "decode_ms": 18.288,
+      "encode_ms": 188.183,
+      "decode_ms": 18.409,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Sparse JSON",
       "bytes": 1154472,
-      "encode_ms": 23.705,
-      "decode_ms": 13.632,
+      "encode_ms": 23.825,
+      "decode_ms": 13.4,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Sparse JSON + gzip",
       "bytes": 476872,
-      "encode_ms": 177.256,
-      "decode_ms": 17.475,
+      "encode_ms": 176.703,
+      "decode_ms": 17.279,
       "observed_items": 1573
     },
     {
@@ -132,70 +169,70 @@
       "format": "Binary float32 (.npy)",
       "bytes": 215424,
       "encode_ms": 0.021,
-      "decode_ms": 0.068,
+      "decode_ms": 0.056,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Binary float16 (.npy)",
       "bytes": 107776,
-      "encode_ms": 0.188,
-      "decode_ms": 0.047,
+      "encode_ms": 0.179,
+      "decode_ms": 0.045,
       "observed_items": 1573
     },
     {
       "client": 4,
       "format": "Dense JSON",
       "bytes": 1227004,
-      "encode_ms": 25.578,
-      "decode_ms": 14.254,
+      "encode_ms": 25.339,
+      "decode_ms": 14.252,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Dense JSON + gzip",
       "bytes": 504837,
-      "encode_ms": 188.554,
-      "decode_ms": 18.343,
+      "encode_ms": 188.381,
+      "decode_ms": 18.389,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Sparse JSON",
       "bytes": 595857,
-      "encode_ms": 12.398,
-      "decode_ms": 6.827,
+      "encode_ms": 12.314,
+      "decode_ms": 6.876,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Sparse JSON + gzip",
       "bytes": 246204,
-      "encode_ms": 90.205,
-      "decode_ms": 8.86,
+      "encode_ms": 90.161,
+      "decode_ms": 8.971,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Binary float32 (.npy)",
       "bytes": 215424,
-      "encode_ms": 0.02,
-      "decode_ms": 0.056,
+      "encode_ms": 0.022,
+      "decode_ms": 0.057,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Binary float16 (.npy)",
       "bytes": 107776,
-      "encode_ms": 0.181,
-      "decode_ms": 0.043,
+      "encode_ms": 0.184,
+      "decode_ms": 0.041,
       "observed_items": 811
     }
   ],
   "network": {
     "server": "http://localhost:8000",
-    "health_ms_median": 0.61,
-    "health_ms_p95": 0.66,
+    "health_ms_median": 0.62,
+    "health_ms_p95": 0.65,
     "health_ms_min": 0.58,
     "downloads": [
       {
@@ -203,44 +240,44 @@
         "gzip": false,
         "wire_bytes": 1102313,
         "body_bytes": 1102313,
-        "ms_median": 6.31
+        "ms_median": 5.84
       },
       {
         "what": "GET global V (round 0)",
         "gzip": true,
         "wire_bytes": 493214,
         "body_bytes": 1102313,
-        "ms_median": 165.72
+        "ms_median": 165.87
       }
     ],
-    "recommend_api_ms_median": 1.01
+    "recommend_api_ms_median": 0.98
   },
   "compute": {
     "local_round": [
       {
         "client": 1,
         "ratings": 36000,
-        "local_round_5_epochs_ms": 309.686
+        "local_round_5_epochs_ms": 300.997
       },
       {
         "client": 2,
         "ratings": 24000,
-        "local_round_5_epochs_ms": 194.89
+        "local_round_5_epochs_ms": 196.716
       },
       {
         "client": 3,
         "ratings": 14400,
-        "local_round_5_epochs_ms": 117.844
+        "local_round_5_epochs_ms": 117.805
       },
       {
         "client": 4,
         "ratings": 5600,
-        "local_round_5_epochs_ms": 47.174
+        "local_round_5_epochs_ms": 47.282
       }
     ],
     "fed_lccf_full_run": {
       "rounds": 20,
-      "seconds": 4.411,
+      "seconds": 4.37,
       "global_rmse": 0.9266
     }
   }

@@ -10,6 +10,7 @@
 | Câu hỏi | Rubric | Nhóm phép đo |
 |---|---|---|
 | Lưu dữ liệu đánh giá của mỗi rạp bằng định dạng nào thì gọn và đọc nhanh nhất? | 3.1, 3.4 | [1] Định dạng lưu trữ |
+| Đọc ghi trên dịch vụ lưu trữ cloud (Azure Blob Storage) nhanh cỡ nào, gọi từ xa và gọi cùng region khác nhau bao nhiêu? | 3.1 | [1b] Blob Storage |
 | Nạp dữ liệu từ SQLite vào bộ nhớ để train mất bao lâu, tốn bao nhiêu RAM? | 3.1, 3.4 | [2] Truy cập dữ liệu |
 | Gói ma trận V mỗi rạp gửi lên cloud nặng bao nhiêu, có cách nào nhẹ hơn? | 3.4 | [3] Gói dữ liệu gửi lên |
 | Gọi server trên cloud nhanh hay chậm, nén gzip có giúp ích không? | 3.1 | [4] Mạng |
@@ -29,6 +30,10 @@
 | RAM | 8 GB | 8 GiB |
 | Python / NumPy | 3.14.0 / 2.5.3 | 3.12.3 / 2.5.3 |
 | Kết nối tới server | Internet từ Việt Nam tới Azure East Asia | `localhost` (server chạy trên chính VM) |
+| Kết nối tới Blob Storage | Internet từ Việt Nam tới East Asia | Mạng nội bộ Azure (cùng region East Asia) |
+| Thời điểm đo | 29/11/2026, 11:00 (giờ Việt Nam) | 29/11/2026, 11:12 (giờ Việt Nam) |
+
+**Lưu trữ cloud:** Storage Account `fedlccfetl1502` (Azure Blob Storage, region East Asia, Standard LRS), là Storage Account của luồng ETL ở mục 10. Phép đo dùng một container riêng `iobench` (Private) và xóa file đo ngay sau khi đo xong.
 
 **Dữ liệu:** MovieLens 100K đã chia cho 4 rạp (`data/client_1..4.db`: 36.000 / 24.000 / 14.400 / 5.600 đánh giá), ma trận V kích thước 1682 phim × 32 chiều.
 
@@ -48,7 +53,8 @@
 ```
                  ┌──────────────────────────── orchestrator/io_benchmark.py ───────────────────────────┐
 data/client_k.db │ [1] bench_storage   ghi/đọc cùng 36.000 dòng ra SQLite, CSV, JSON, NPZ, CSR          │
-(SQLite, 4 rạp)  │ [2] bench_access    SQLite → mảng train, SQLite → CSR; đo RAM của CSR và ma trận đầy đủ │
+(SQLite, 4 rạp)  │ [1b] bench_blob     upload/download đúng 5 file đó lên Azure Blob Storage (container iobench) │
+                 │ [2] bench_access    SQLite → mảng train, SQLite → CSR; đo RAM của CSR và ma trận đầy đủ │
         │        │ [3] bench_payload   train 1 round → đóng gói V theo 6 định dạng → đo kích thước, thời gian │──→ io_benchmark_<máy>.json
         └───────►│ [4] bench_network   GET /health ×28, GET V có/không gzip ×7 tới server (chỉ GET)       │
                  │ [5] bench_compute   train 1 round mỗi rạp; chạy Fed-LCCF đủ 20 round                    │
@@ -63,7 +69,7 @@ data/client_k.db │ [1] bench_storage   ghi/đọc cùng 36.000 dòng ra SQLite
 Mọi phép đo dùng chung hàm `timed()`: chạy một việc **7 lần**, bấm giờ bằng `time.perf_counter()` (đồng hồ độ phân giải cao, không bị ảnh hưởng khi đổi giờ hệ thống), rồi lấy **trung vị**. Trung vị loại được lần chạy đầu chậm do chưa có cache và các lần máy bận việc khác.
 
 ```python
-# orchestrator/io_benchmark.py, dòng 51
+# orchestrator/io_benchmark.py, dòng 55
 def timed(fn, repeats):
     times, result = [], None
     for _ in range(repeats):
@@ -75,7 +81,7 @@ def timed(fn, repeats):
 
 ### 3.2. Từng nhóm phép đo
 
-**[1] Định dạng lưu trữ** (`bench_storage`, dòng 72). Đọc 36.000 đánh giá của Rạp 1 rồi ghi ra thư mục tạm theo 5 định dạng. Với mỗi định dạng đo **dung lượng file** (`stat().st_size`), **thời gian ghi** và **thời gian đọc lại toàn bộ**.
+**[1] Định dạng lưu trữ** (`bench_storage`, dòng 79). Đọc 36.000 đánh giá của Rạp 1 rồi ghi ra thư mục tạm theo 5 định dạng. Với mỗi định dạng đo **dung lượng file** (`stat().st_size`), **thời gian ghi** và **thời gian đọc lại toàn bộ**.
 
 ```python
 for name, ext, w, r in [
@@ -90,11 +96,26 @@ for name, ext, w, r in [
     out.append({"format": name, "bytes": p.stat().st_size, "write_ms": wt["ms_median"], "read_ms": rt["ms_median"]})
 ```
 
-**[2] Truy cập dữ liệu** (`bench_access`, dòng 137). Dùng đúng lớp `ClientDataLoader` mà client dùng khi train. Đo thời gian `get_train_samples()` (SQLite → 3 mảng user, item, rating) và `load_sparse_matrix()` (SQLite → CSR). Bộ nhớ CSR tính bằng tổng `nbytes` của 3 mảng `data`, `indices`, `indptr`. Ma trận đầy đủ tính bằng 943 × 1682 × 4 byte.
+**[1b] Blob Storage** (`bench_blob`, dòng 157). Lấy đúng 5 file vừa tạo ở [1], **upload** từng file lên container `iobench` của Storage Account ETL rồi **download** lại, so sánh số byte để chắc chắn tải về đầy đủ, sau đó xóa file trên Blob. Đo thêm **ping** (một request đọc thông tin container, không có dữ liệu) để tách độ trễ mạng ra khỏi thời gian truyền. Phần này chỉ chạy khi có biến môi trường `ETL_STORAGE_CONNECTION` (connection string của Storage Account), nên chạy không có Azure vẫn được.
 
-**[3] Gói dữ liệu gửi lên** (`bench_payload`, dòng 157). Train 1 round trên dữ liệu thật để có V thật, rồi đóng gói theo 6 kiểu: JSON đầy đủ (cách hệ thống đang dùng), JSON + gzip, JSON thưa (chỉ phim có người xem), JSON thưa + gzip, nhị phân float32, nhị phân float16. Đo **số byte** và thời gian **đóng gói / mở gói**. Làm cho Rạp 1 (nhiều dữ liệu) và Rạp 4 (ít dữ liệu).
+```python
+conn = os.environ.get("ETL_STORAGE_CONNECTION")
+container = BlobServiceClient.from_connection_string(conn).get_container_client("iobench")
+for s in storage_rows:                                   # 5 file của bước [1]
+    data = s["_path"].read_bytes()
+    blob = container.get_blob_client(f"{platform.node()}-{s['_path'].name}")
+    up   = timed(lambda: blob.upload_blob(data, overwrite=True), repeats // 2)   # ghi lên Blob
+    down = timed(lambda: blob.download_blob().readall(), repeats)                # đọc từ Blob
+    blob.delete_blob()
+```
 
-**[4] Mạng** (`http_get` dòng 193, `bench_network` dòng 205). Gửi request HTTP thật tới server. Header `Accept-Encoding` dùng để bật hoặc tắt gzip. Đo thời gian từ lúc gửi tới lúc nhận đủ dữ liệu, và số byte thực sự truyền trên đường mạng.
+Khác với [1]: thời gian ở [1] gồm cả **chuyển dữ liệu sang định dạng** (ví dụ tạo bảng và index SQLite) rồi ghi ổ đĩa, còn [1b] chỉ là **truyền một file đã có sẵn** qua mạng tới Blob. Vì vậy [1b] đo đúng chi phí của nơi lưu trữ, không lẫn chi phí xử lý.
+
+**[2] Truy cập dữ liệu** (`bench_access`, dòng 195). Dùng đúng lớp `ClientDataLoader` mà client dùng khi train. Đo thời gian `get_train_samples()` (SQLite → 3 mảng user, item, rating) và `load_sparse_matrix()` (SQLite → CSR). Bộ nhớ CSR tính bằng tổng `nbytes` của 3 mảng `data`, `indices`, `indptr`. Ma trận đầy đủ tính bằng 943 × 1682 × 4 byte.
+
+**[3] Gói dữ liệu gửi lên** (`bench_payload`, dòng 215). Train 1 round trên dữ liệu thật để có V thật, rồi đóng gói theo 6 kiểu: JSON đầy đủ (cách hệ thống đang dùng), JSON + gzip, JSON thưa (chỉ phim có người xem), JSON thưa + gzip, nhị phân float32, nhị phân float16. Đo **số byte** và thời gian **đóng gói / mở gói**. Làm cho Rạp 1 (nhiều dữ liệu) và Rạp 4 (ít dữ liệu).
+
+**[4] Mạng** (`http_get` dòng 251, `bench_network` dòng 263). Gửi request HTTP thật tới server. Header `Accept-Encoding` dùng để bật hoặc tắt gzip. Đo thời gian từ lúc gửi tới lúc nhận đủ dữ liệu, và số byte thực sự truyền trên đường mạng.
 
 ```python
 def http_get(url, gzip_ok):
@@ -111,13 +132,17 @@ def http_get(url, gzip_ok):
 - Tải V (`/api/v1/fl/get_global_factors/0`) 7 lần không nén và 7 lần có gzip.
 - **Chỉ dùng GET**, không gửi dữ liệu lên, nên không làm thay đổi trạng thái train của server.
 
-**[5] Tính toán** (`bench_compute`, dòng 233). Train 1 round (5 epoch SGD) cho từng rạp, và chạy trọn Fed-LCCF 20 round trong cùng một tiến trình (dùng `BenchmarkRunner` của `orchestrator/benchmark.py`), báo cáo tổng thời gian và RMSE để chắc chắn hai máy chạy ra cùng một kết quả (RMSE 0.9266 trên cả hai máy).
+**[5] Tính toán** (`bench_compute`, dòng 291). Train 1 round (5 epoch SGD) cho từng rạp, và chạy trọn Fed-LCCF 20 round trong cùng một tiến trình (dùng `BenchmarkRunner` của `orchestrator/benchmark.py`), báo cáo tổng thời gian và RMSE để chắc chắn hai máy chạy ra cùng một kết quả (RMSE 0.9266 trên cả hai máy).
 
 ---
 
 ## 4. Cách chạy lại
 
 ```bash
+# (Tùy chọn) bật phép đo Blob Storage [1b]: cần thư viện và connection string của Storage Account
+pip install azure-storage-blob
+export ETL_STORAGE_CONNECTION='<Portal → Storage account → Access keys → Connection string>'
+
 # Trên laptop (đo mạng qua Internet tới server Azure)
 python -m orchestrator.io_benchmark --label laptop --server-url http://20.205.138.153:8000
 
@@ -138,11 +163,31 @@ Kết quả thô của mỗi máy nằm trong `io_benchmark_laptop.json` và `io
 
 | Định dạng | Dung lượng | Ghi (laptop / VM) | Đọc (laptop / VM) |
 |---|---:|---:|---:|
-| **SQLite + index** (hệ thống đang dùng) | 1044 KB | 45.6 / 97.6 ms | 16.6 / 22.5 ms |
-| CSV | 766 KB | 30.9 / 59.8 ms | 4.5 / 6.3 ms |
-| JSON | 2559 KB | 45.3 / 71.7 ms | 35.6 / 26.2 ms |
-| NPZ nén theo cột | 124 KB | 27.3 / 30.8 ms | 0.2 / 0.5 ms |
-| **CSR thưa (.npz)** | **62 KB** | 15.3 / 17.9 ms | 0.6 / 1.4 ms |
+| **SQLite + index** (hệ thống đang dùng) | 1044 KB | 46.2 / 97.4 ms | 16.4 / 22.2 ms |
+| CSV | 766 KB | 31.6 / 59.6 ms | 4.6 / 6.7 ms |
+| JSON | 2558 KB | 43.2 / 72.3 ms | 18.7 / 26.5 ms |
+| NPZ nén theo cột | 124 KB | 25.8 / 30.8 ms | 0.2 / 0.4 ms |
+| **CSR thưa (.npz)** | **62 KB** | 14.4 / 17.9 ms | 0.5 / 1.4 ms |
+
+### 5.1b. Đọc ghi trên Azure Blob Storage (cùng 5 file) — rubric 3.1
+
+| Định dạng | Dung lượng | **Từ laptop** (Việt Nam → East Asia): ghi / đọc | **Từ Azure VM** (cùng East Asia): ghi / đọc |
+|---|---:|---:|---:|
+| **SQLite + index** | 1044 KB | 1071.9 / 147.1 ms | **35.7 / 14.2 ms** |
+| CSV | 766 KB | 545.2 / 85.2 ms | 31.4 / 11.4 ms |
+| JSON | 2558 KB | 1722.8 / 167.8 ms | 59.4 / 21.0 ms |
+| NPZ nén theo cột | 124 KB | 97.1 / 72.4 ms | 10.4 / 5.4 ms |
+| **CSR thưa (.npz)** | **62 KB** | 91.9 / 71.8 ms | **8.5 / 5.2 ms** |
+| Ping tới Blob (trung vị) | – | **71.1 ms** | **4.4 ms** |
+
+Gộp 4 nơi lưu cho cùng file SQLite của Rạp 1 (1044 KB):
+
+| Nơi lưu | Ai đọc ghi | Ghi | Đọc |
+|---|---|---:|---:|
+| Ổ đĩa laptop | Laptop | 46.2 ms | 16.4 ms |
+| Ổ đĩa Azure VM (Managed Disk, IaaS) | VM | 97.4 ms | 22.2 ms |
+| Azure Blob Storage (PaaS) | VM, cùng region | 35.7 ms | 14.2 ms |
+| Azure Blob Storage (PaaS) | Laptop, qua Internet | 1071.9 ms | 147.1 ms |
 
 ### 5.2. Bộ nhớ khi nạp dữ liệu để train — rubric 3.4
 
@@ -157,26 +202,31 @@ Kết quả thô của mỗi máy nằm trong `io_benchmark_laptop.json` và `io
 
 | Định dạng | Rạp 1 | Rạp 4 | Đóng gói Rạp 1 (laptop / VM) |
 |---|---:|---:|---:|
-| **JSON đầy đủ** (đang dùng) | 1197 KB | 1198 KB | 20.1 / 25.3 ms |
-| JSON + gzip | 494 KB | 493 KB | 125.2 / 188.0 ms |
-| JSON thưa | 1127 KB | 582 KB | 18.4 / 23.8 ms |
-| JSON thưa + gzip | 466 KB | 240 KB | 117.4 / 177.3 ms |
-| Nhị phân float32 | 210 KB | 210 KB | 0.01 / 0.02 ms |
-| **Nhị phân float16** | **105 KB** | **105 KB** | 0.02 / 0.19 ms |
+| **JSON đầy đủ** (đang dùng) | 1197 KB | 1198 KB | 19.9 / 25.3 ms |
+| JSON + gzip | 494 KB | 493 KB | 124.3 / 188.2 ms |
+| JSON thưa | 1127 KB | 582 KB | 18.3 / 23.8 ms |
+| JSON thưa + gzip | 466 KB | 240 KB | 118.2 / 176.7 ms |
+| Nhị phân float32 | 210 KB | 210 KB | 0.03 / 0.02 ms |
+| **Nhị phân float16** | **105 KB** | **105 KB** | 0.02 / 0.18 ms |
 
 ### 5.4. Laptop so với Azure VM — rubric 1.3
 
 | Nhóm | Phép đo | Laptop | Azure VM |
 |---|---|---:|---:|
-| Đọc ghi | Đọc SQLite (Rạp 1) | 16.6 ms | 22.5 ms |
-| Đọc ghi | Ghi SQLite (Rạp 1) | 45.6 ms | 97.6 ms |
-| Đọc ghi | SQLite → CSR (Rạp 1) | 27.9 ms | 30.1 ms |
-| Tính toán | Train 1 round Rạp 1 (5 epoch) | 148.7 ms | 297.9 ms |
-| Tính toán | Fed-LCCF 20 round | 2.43 s | 4.37 s |
-| Tính toán | Nén V bằng gzip | 125.2 ms | 188.0 ms |
-| Mạng | Độ trễ `/health` (trung vị) | 106.9 ms | 0.6 ms |
-| Mạng | Tải V không nén (1077 KB) | 445.3 ms | 5.9 ms |
-| Mạng | Tải V có gzip (482 KB) | 565.7 ms | 165.5 ms |
+| Đọc ghi | Đọc SQLite (Rạp 1) | 16.4 ms | 22.2 ms |
+| Đọc ghi | Ghi SQLite (Rạp 1) | 46.2 ms | 97.4 ms |
+| Đọc ghi | SQLite → CSR (Rạp 1) | 21.4 ms | 30.4 ms |
+| Blob Storage | Ghi SQLite lên Blob (Rạp 1) | 1071.9 ms | 35.7 ms |
+| Blob Storage | Đọc SQLite từ Blob (Rạp 1) | 147.1 ms | 14.2 ms |
+| Blob Storage | Đọc CSR từ Blob (Rạp 1) | 71.8 ms | 5.2 ms |
+| Tính toán | Train 1 round Rạp 1 (5 epoch) | 161.0 ms | 301.0 ms |
+| Tính toán | Fed-LCCF 20 round | 2.40 s | 4.37 s |
+| Tính toán | Nén V bằng gzip | 124.3 ms | 188.2 ms |
+| Mạng | Độ trễ `/health` (trung vị) | 79.0 ms | 0.6 ms |
+| Mạng | Tải V không nén (1076 KB) | 339.8 ms | 5.8 ms |
+| Mạng | Tải V có gzip (482 KB) | 455.7 ms | 165.9 ms |
+
+RMSE sau 20 round giống hệt nhau trên hai máy (**0.9266**): hai máy chỉ khác tốc độ, không khác kết quả.
 
 ![So sánh laptop và Azure VM](../io_benchmark_compare.png)
 
@@ -185,9 +235,12 @@ Kết quả thô của mỗi máy nằm trong `io_benchmark_laptop.json` và `io
 ## 6. Phân tích
 
 1. **Tính toán: laptop nhanh hơn VM khoảng 2 lần.** Laptop có 8 nhân đời mới, VM B2s v2 chỉ có 2 vCPU. Cloud không tự động nhanh hơn máy cá nhân về tính toán thuần. Lợi thế của cloud nằm ở chỗ khác: server chạy liên tục, có địa chỉ công khai để 4 rạp ở xa cùng kết nối, và có thể đổi sang gói VM mạnh hơn mà không phải mua phần cứng.
-2. **Mạng mới là nút thắt.** Một round train ở rạp chỉ mất 0.15–0.3 s, trong khi gửi và nhận V qua Internet mất khoảng 0.5 s. Thời gian truyền lớn hơn thời gian tính, nên tối ưu đường truyền mang lại nhiều hơn tối ưu tính toán.
-3. **Gzip phản tác dụng trên VM nhỏ.** Gzip giảm 55% dung lượng V, nhưng nén ở mức cao tốn CPU: tải V trong VM tăng từ 5.9 ms lên 165 ms, qua Internet tăng từ 445 ms lên 566 ms.
-4. **SQLite chưa phải định dạng nhanh nhất** về đọc (16.6 ms so với 0.6 ms của CSR), nhưng chỉ phải đọc một lần lúc khởi động và có ưu điểm truy vấn, cập nhật từng dòng, phù hợp với dữ liệu rạp phát sinh liên tục.
+2. **Mạng mới là nút thắt.** Một round train ở rạp chỉ mất 0.16–0.3 s, trong khi tải V qua Internet đã mất khoảng 0.34 s, chưa tính chiều gửi lên. Thời gian truyền lớn hơn thời gian tính, nên tối ưu đường truyền mang lại nhiều hơn tối ưu tính toán.
+3. **Gzip phản tác dụng trên VM nhỏ.** Gzip giảm 55% dung lượng V, nhưng nén ở mức cao tốn CPU: tải V trong VM tăng từ 5.8 ms lên 166 ms, qua Internet tăng từ 340 ms lên 456 ms.
+4. **SQLite chưa phải định dạng nhanh nhất** về đọc (16.4 ms so với 0.5 ms của CSR), nhưng chỉ phải đọc một lần lúc khởi động và có ưu điểm truy vấn, cập nhật từng dòng, phù hợp với dữ liệu rạp phát sinh liên tục.
+5. **Blob Storage nhanh hay chậm là do khoảng cách mạng, không phải do bản thân dịch vụ.** Cùng file SQLite 1 MB, gọi từ VM cùng region thì ghi 36 ms, đọc 14 ms. Gọi từ laptop qua Internet thì ghi 1072 ms, đọc 147 ms, chậm hơn **10–30 lần**. Ping tới Blob từ VM chỉ 4 ms, từ laptop là 71 ms.
+6. **Ứng dụng đặt cùng region thì dùng Blob không bị thiệt so với ổ đĩa.** Từ VM, đọc file SQLite từ Blob (14 ms) nhanh ngang đọc và phân tích file đó trên ổ đĩa VM (22 ms). Như vậy có thể để dữ liệu ở dịch vụ lưu trữ dùng chung, bền và mở rộng được, thay vì gắn chặt vào ổ đĩa của một máy.
+7. **Qua mạng xa, file càng nhỏ càng có lợi.** Từ laptop, file CSR 62 KB chỉ mất khoảng 72–92 ms, xấp xỉ một lần ping. File JSON 2.5 MB mất 1.7 s để ghi. Định dạng gọn (CSR, NPZ) đáng giá nhất khi dữ liệu phải đi qua Internet.
 
 ## 7. Giải pháp tối ưu — rubric 3.4
 
@@ -199,11 +252,15 @@ Kết quả thô của mỗi máy nằm trong `io_benchmark_laptop.json` và `io
 | **Tắt gzip hoặc giảm mức nén** trên server | 🔧 Đề xuất | Tải V trong cloud 165 ms → 6 ms |
 | Gửi V dạng **nhị phân float16** thay vì JSON | 🔧 Đề xuất | 1197 KB → 105 KB (nhỏ hơn 11 lần), đóng gói gần như tức thời |
 | Đặt server ở **region gần các rạp** | ✅ Đã chọn East Asia | Central India chậm hơn **29%** cho 20 round (mục 9) |
+| Đặt **ứng dụng cùng region với Blob Storage** (VM, Function App và Storage đều ở East Asia) | ✅ Đã áp dụng | Đọc file 1 MB: 147 ms (qua Internet) → 14 ms (cùng region) |
+| Lưu và truyền dữ liệu qua mạng bằng **định dạng gọn** (CSR/NPZ) thay vì JSON | 🔧 Đề xuất | Ghi lên Blob từ xa: 1723 ms (JSON) → 92 ms (CSR) |
 
 ## 8. Hạn chế của phép đo
 
 - Dữ liệu nhỏ (khoảng 5 MB) nên các phép đo đọc ghi ở mức mili giây, dễ bị ảnh hưởng bởi việc máy đang bận. Đã giảm ảnh hưởng bằng cách chạy 7 lần và lấy trung vị.
 - Phép đo mạng trên VM dùng `localhost`, chỉ thể hiện chi phí xử lý của server, không có độ trễ mạng. Độ trễ giữa các region được đo riêng ở mục 9.
+- Thời gian đọc ghi ổ đĩa ([1]) gồm cả bước chuyển dữ liệu sang định dạng, còn thời gian Blob ([1b]) chỉ là truyền file có sẵn. Hai loại số này cho biết chi phí của từng bước, không nên cộng hay so trực tiếp như cùng một phép đo.
+- Blob chỉ đo với file khoảng 0.06–2.5 MB. Với file lớn hơn nhiều, băng thông sẽ quan trọng hơn độ trễ, và tỉ lệ chênh lệch giữa hai nơi gọi có thể khác.
 - Laptop và VM khác kiến trúc CPU (arm64 và x86_64) và phiên bản Python (3.14 và 3.12), nên so sánh phản ánh **cấu hình cụ thể** chứ không phải mọi laptop và mọi VM.
 
 ---

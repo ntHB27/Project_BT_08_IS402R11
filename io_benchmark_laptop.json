@@ -1,14 +1,14 @@
 {
   "machine": {
     "label": "laptop",
-    "hostname": "DESKTOP-UNVD3D8",
-    "os": "Windows 11",
-    "machine": "AMD64",
-    "processor": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
-    "cpu_count": 16,
-    "python": "3.14.6",
+    "hostname": "kiens-MacBook-Pro.local",
+    "os": "Darwin 24.6.0",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpu_count": 8,
+    "python": "3.14.0",
     "numpy": "2.5.3",
-    "time": "2026-11-28 23:10:30"
+    "time": "2026-11-29 11:00:49"
   },
   "storage": [
     {
@@ -16,49 +16,86 @@
       "format": "SQLite (+index)",
       "rows": 36000,
       "bytes": 1069056,
-      "write_ms": 99.149,
-      "read_ms": 30.266
+      "write_ms": 46.153,
+      "read_ms": 16.437
     },
     {
       "client": 1,
       "format": "CSV",
       "rows": 36000,
-      "bytes": 819888,
-      "write_ms": 73.974,
-      "read_ms": 25.321
+      "bytes": 783887,
+      "write_ms": 31.611,
+      "read_ms": 4.591
     },
     {
       "client": 1,
       "format": "JSON",
       "rows": 36000,
       "bytes": 2619854,
-      "write_ms": 91.179,
-      "read_ms": 35.575
+      "write_ms": 43.184,
+      "read_ms": 18.683
     },
     {
       "client": 1,
       "format": "NPZ (columns, compressed)",
       "rows": 36000,
-      "bytes": 123878,
-      "write_ms": 16.276,
-      "read_ms": 0.97
+      "bytes": 126877,
+      "write_ms": 25.777,
+      "read_ms": 0.189
     },
     {
       "client": 1,
       "format": "CSR sparse (.npz)",
       "rows": 36000,
-      "bytes": 59079,
-      "write_ms": 13.241,
-      "read_ms": 2.832
+      "bytes": 63698,
+      "write_ms": 14.412,
+      "read_ms": 0.509
     }
   ],
+  "blob": {
+    "account": "fedlccfetl1502",
+    "container": "iobench",
+    "ping_ms_median": 71.07,
+    "files": [
+      {
+        "format": "SQLite (+index)",
+        "bytes": 1069056,
+        "upload_ms": 1071.859,
+        "download_ms": 147.089
+      },
+      {
+        "format": "CSV",
+        "bytes": 783887,
+        "upload_ms": 545.227,
+        "download_ms": 85.245
+      },
+      {
+        "format": "JSON",
+        "bytes": 2619854,
+        "upload_ms": 1722.844,
+        "download_ms": 167.772
+      },
+      {
+        "format": "NPZ (columns, compressed)",
+        "bytes": 126877,
+        "upload_ms": 97.111,
+        "download_ms": 72.41
+      },
+      {
+        "format": "CSR sparse (.npz)",
+        "bytes": 63698,
+        "upload_ms": 91.922,
+        "download_ms": 71.832
+      }
+    ]
+  },
   "access": [
     {
       "client": 1,
       "ratings": 36000,
       "db_bytes": 2428928,
-      "sqlite_to_arrays_ms": 47.587,
-      "sqlite_to_csr_ms": 49.668,
+      "sqlite_to_arrays_ms": 25.121,
+      "sqlite_to_csr_ms": 21.354,
       "csr_memory_bytes": 291776,
       "dense_memory_bytes": 6344504,
       "density_pct": 2.27
@@ -67,8 +104,8 @@
       "client": 2,
       "ratings": 24000,
       "db_bytes": 1613824,
-      "sqlite_to_arrays_ms": 32.168,
-      "sqlite_to_csr_ms": 41.463,
+      "sqlite_to_arrays_ms": 14.715,
+      "sqlite_to_csr_ms": 14.86,
       "csr_memory_bytes": 195776,
       "dense_memory_bytes": 6344504,
       "density_pct": 1.513
@@ -77,8 +114,8 @@
       "client": 3,
       "ratings": 14400,
       "db_bytes": 974848,
-      "sqlite_to_arrays_ms": 30.86,
-      "sqlite_to_csr_ms": 16.219,
+      "sqlite_to_arrays_ms": 8.179,
+      "sqlite_to_csr_ms": 8.935,
       "csr_memory_bytes": 118976,
       "dense_memory_bytes": 6344504,
       "density_pct": 0.908
@@ -87,8 +124,8 @@
       "client": 4,
       "ratings": 5600,
       "db_bytes": 401408,
-      "sqlite_to_arrays_ms": 5.887,
-      "sqlite_to_csr_ms": 6.506,
+      "sqlite_to_arrays_ms": 3.939,
+      "sqlite_to_csr_ms": 3.583,
       "csr_memory_bytes": 48576,
       "dense_memory_bytes": 6344504,
       "density_pct": 0.353
@@ -99,149 +136,149 @@
       "client": 1,
       "format": "Dense JSON",
       "bytes": 1225539,
-      "encode_ms": 32.94,
-      "decode_ms": 21.6,
+      "encode_ms": 19.916,
+      "decode_ms": 11.593,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Dense JSON + gzip",
-      "bytes": 505926,
-      "encode_ms": 170.788,
-      "decode_ms": 26.242,
+      "bytes": 505736,
+      "encode_ms": 124.255,
+      "decode_ms": 12.994,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Sparse JSON",
       "bytes": 1154472,
-      "encode_ms": 39.471,
-      "decode_ms": 23.331,
+      "encode_ms": 18.32,
+      "decode_ms": 10.384,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Sparse JSON + gzip",
-      "bytes": 477120,
-      "encode_ms": 137.415,
-      "decode_ms": 23.631,
+      "bytes": 476872,
+      "encode_ms": 118.23,
+      "decode_ms": 11.964,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Binary float32 (.npy)",
       "bytes": 215424,
-      "encode_ms": 0.036,
-      "decode_ms": 0.048,
+      "encode_ms": 0.026,
+      "decode_ms": 0.041,
       "observed_items": 1573
     },
     {
       "client": 1,
       "format": "Binary float16 (.npy)",
       "bytes": 107776,
-      "encode_ms": 0.156,
-      "decode_ms": 0.041,
+      "encode_ms": 0.019,
+      "decode_ms": 0.027,
       "observed_items": 1573
     },
     {
       "client": 4,
       "format": "Dense JSON",
       "bytes": 1227004,
-      "encode_ms": 29.951,
-      "decode_ms": 20.661,
+      "encode_ms": 23.438,
+      "decode_ms": 12.708,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Dense JSON + gzip",
-      "bytes": 505087,
-      "encode_ms": 170.92,
-      "decode_ms": 23.149,
+      "bytes": 504837,
+      "encode_ms": 123.05,
+      "decode_ms": 13.914,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Sparse JSON",
       "bytes": 595857,
-      "encode_ms": 14.131,
-      "decode_ms": 13.493,
+      "encode_ms": 10.493,
+      "decode_ms": 7.153,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Sparse JSON + gzip",
-      "bytes": 246325,
-      "encode_ms": 79.027,
-      "decode_ms": 17.943,
+      "bytes": 246204,
+      "encode_ms": 67.509,
+      "decode_ms": 6.58,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Binary float32 (.npy)",
       "bytes": 215424,
-      "encode_ms": 0.085,
-      "decode_ms": 0.248,
+      "encode_ms": 0.017,
+      "decode_ms": 0.031,
       "observed_items": 811
     },
     {
       "client": 4,
       "format": "Binary float16 (.npy)",
       "bytes": 107776,
-      "encode_ms": 0.221,
-      "decode_ms": 0.049,
+      "encode_ms": 0.015,
+      "decode_ms": 0.025,
       "observed_items": 811
     }
   ],
   "network": {
     "server": "http://20.205.138.153:8000",
-    "health_ms_median": 78.63,
-    "health_ms_p95": 92.63,
-    "health_ms_min": 71.8,
+    "health_ms_median": 78.99,
+    "health_ms_p95": 86.1,
+    "health_ms_min": 74.59,
     "downloads": [
       {
         "what": "GET global V (round 0)",
         "gzip": false,
         "wire_bytes": 1102313,
         "body_bytes": 1102313,
-        "ms_median": 487.83
+        "ms_median": 339.82
       },
       {
         "what": "GET global V (round 0)",
         "gzip": true,
         "wire_bytes": 493214,
         "body_bytes": 1102313,
-        "ms_median": 464.33
+        "ms_median": 455.68
       }
     ],
-    "recommend_api_ms_median": 79.74
+    "recommend_api_ms_median": 80.72
   },
   "compute": {
     "local_round": [
       {
         "client": 1,
         "ratings": 36000,
-        "local_round_5_epochs_ms": 436.309
+        "local_round_5_epochs_ms": 160.956
       },
       {
         "client": 2,
         "ratings": 24000,
-        "local_round_5_epochs_ms": 233.404
+        "local_round_5_epochs_ms": 101.241
       },
       {
         "client": 3,
         "ratings": 14400,
-        "local_round_5_epochs_ms": 135.823
+        "local_round_5_epochs_ms": 66.281
       },
       {
         "client": 4,
         "ratings": 5600,
-        "local_round_5_epochs_ms": 51.167
+        "local_round_5_epochs_ms": 24.007
       }
     ],
     "fed_lccf_full_run": {
       "rounds": 20,
-      "seconds": 6.09,
-      "global_rmse": 0.926
+      "seconds": 2.395,
+      "global_rmse": 0.9266
     }
   }
 }
