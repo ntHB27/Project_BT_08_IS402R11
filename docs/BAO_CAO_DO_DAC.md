@@ -66,7 +66,7 @@ data/client_k.db │ [1] bench_storage   ghi/đọc cùng 36.000 dòng ra SQLite
 
 ### 3.1. Nguyên tắc bấm giờ
 
-Mọi phép đo dùng chung hàm `timed()`: chạy một việc **7 lần**, bấm giờ bằng `time.perf_counter()` (đồng hồ độ phân giải cao, không bị ảnh hưởng khi đổi giờ hệ thống), rồi lấy **trung vị**. Trung vị loại được lần chạy đầu chậm do chưa có cache và các lần máy bận việc khác.
+Mọi phép đo dùng chung hàm `timed()`: chạy một việc nhiều lần (mặc định `--repeats 7`; riêng các phép **ghi** ở [1] và [1b] chạy `repeats // 2` = **3 lần**), bấm giờ bằng `time.perf_counter()` (đồng hồ độ phân giải cao, không bị ảnh hưởng khi đổi giờ hệ thống), rồi lấy **trung vị**. Trung vị loại được lần chạy đầu chậm do chưa có cache và các lần máy bận việc khác.
 
 ```python
 # orchestrator/io_benchmark.py, dòng 55
@@ -112,6 +112,8 @@ for s in storage_rows:                                   # 5 file của bước 
 Khác với [1]: thời gian ở [1] gồm cả **chuyển dữ liệu sang định dạng** (ví dụ tạo bảng và index SQLite) rồi ghi ổ đĩa, còn [1b] chỉ là **truyền một file đã có sẵn** qua mạng tới Blob. Vì vậy [1b] đo đúng chi phí của nơi lưu trữ, không lẫn chi phí xử lý.
 
 **[2] Truy cập dữ liệu** (`bench_access`, dòng 195). Dùng đúng lớp `ClientDataLoader` mà client dùng khi train. Đo thời gian `get_train_samples()` (SQLite → 3 mảng user, item, rating) và `load_sparse_matrix()` (SQLite → CSR). Bộ nhớ CSR tính bằng tổng `nbytes` của 3 mảng `data`, `indices`, `indptr`. Ma trận đầy đủ tính bằng 943 × 1682 × 4 byte.
+
+Khi train, client đi đúng đường `get_train_samples()`: `client_agent` đọc SQLite ra 3 mảng `users` (int32), `items` (int32), `ratings` (float32) rồi đưa vào `MatrixFactorization.fit()` (mini-batch SGD). **CSR không được dùng khi train**, chỉ được đo để so sánh với một định dạng thưa phổ biến khác. Bộ nhớ của 3 mảng train bằng số đánh giá × 12 byte (4 + 4 + 4).
 
 **[3] Gói dữ liệu gửi lên** (`bench_payload`, dòng 215). Train 1 round trên dữ liệu thật để có V thật, rồi đóng gói theo 6 kiểu: JSON đầy đủ (cách hệ thống đang dùng), JSON + gzip, JSON thưa (chỉ phim có người xem), JSON thưa + gzip, nhị phân float32, nhị phân float16. Đo **số byte** và thời gian **đóng gói / mở gói**. Làm cho Rạp 1 (nhiều dữ liệu) và Rạp 4 (ít dữ liệu).
 
@@ -191,12 +193,14 @@ Gộp 4 nơi lưu cho cùng file SQLite của Rạp 1 (1044 KB):
 
 ### 5.2. Bộ nhớ khi nạp dữ liệu để train — rubric 3.4
 
-| Rạp | Số đánh giá | Mật độ | Ma trận đầy đủ | CSR | Tiết kiệm |
-|---|---:|---:|---:|---:|---:|
-| 1 | 36.000 | 2.27% | 6196 KB | 285 KB | 95.4% |
-| 2 | 24.000 | 1.51% | 6196 KB | 191 KB | 96.9% |
-| 3 | 14.400 | 0.91% | 6196 KB | 116 KB | 98.1% |
-| 4 | 5.600 | 0.35% | 6196 KB | 47 KB | 99.2% |
+| Rạp | Số đánh giá | Mật độ | Ma trận đầy đủ | **3 mảng (dùng khi train)** | Tiết kiệm | CSR (tham khảo) |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 36.000 | 2.27% | 6196 KB | **422 KB** | 93.2% | 285 KB |
+| 2 | 24.000 | 1.51% | 6196 KB | **281 KB** | 95.5% | 191 KB |
+| 3 | 14.400 | 0.91% | 6196 KB | **169 KB** | 97.3% | 116 KB |
+| 4 | 5.600 | 0.35% | 6196 KB | **66 KB** | 98.9% | 47 KB |
+
+Cả hai dạng thưa đều chỉ giữ các ô có đánh giá, nên tiết kiệm hơn 90% so với ma trận đầy đủ. CSR nhỏ hơn 3 mảng một chút vì không phải lưu lặp `user_id` cho từng đánh giá.
 
 ### 5.3. Gói V gửi lên cloud (1682 × 32) — rubric 3.4
 
@@ -247,7 +251,7 @@ RMSE sau 20 round giống hệt nhau trên hai máy (**0.9266**): hai máy chỉ
 | Giải pháp | Hiện trạng | Hiệu quả đo được |
 |---|---|---|
 | Lưu mỗi rạp một file SQLite, có index theo `user_id` | ✅ Đã áp dụng | Đọc một lần khoảng 17–23 ms, cập nhật từng dòng được |
-| Nạp dữ liệu vào **ma trận thưa CSR** để train | ✅ Đã áp dụng | Giảm **95–99%** RAM so với ma trận đầy đủ |
+| Nạp dữ liệu **dạng thưa** (3 mảng user, item, rating) để train | ✅ Đã áp dụng | Giảm **93–99%** RAM so với ma trận đầy đủ (6196 KB → 66–422 KB) |
 | Gửi V dạng **thưa** (chỉ phim có người xem) | ✅ Có tùy chọn `--sparse-upload` | Rạp 4 giảm từ 1198 KB xuống 582 KB (không dùng chung được với DP) |
 | **Tắt gzip hoặc giảm mức nén** trên server | 🔧 Đề xuất | Tải V trong cloud 165 ms → 6 ms |
 | Gửi V dạng **nhị phân float16** thay vì JSON | 🔧 Đề xuất | 1197 KB → 105 KB (nhỏ hơn 11 lần), đóng gói gần như tức thời |
@@ -257,7 +261,7 @@ RMSE sau 20 round giống hệt nhau trên hai máy (**0.9266**): hai máy chỉ
 
 ## 8. Hạn chế của phép đo
 
-- Dữ liệu nhỏ (khoảng 5 MB) nên các phép đo đọc ghi ở mức mili giây, dễ bị ảnh hưởng bởi việc máy đang bận. Đã giảm ảnh hưởng bằng cách chạy 7 lần và lấy trung vị.
+- Dữ liệu nhỏ (khoảng 5 MB) nên các phép đo đọc ghi ở mức mili giây, dễ bị ảnh hưởng bởi việc máy đang bận. Đã giảm ảnh hưởng bằng cách chạy nhiều lần (đọc 7 lần, ghi 3 lần) và lấy trung vị.
 - Phép đo mạng trên VM dùng `localhost`, chỉ thể hiện chi phí xử lý của server, không có độ trễ mạng. Độ trễ giữa các region được đo riêng ở mục 9.
 - Thời gian đọc ghi ổ đĩa ([1]) gồm cả bước chuyển dữ liệu sang định dạng, còn thời gian Blob ([1b]) chỉ là truyền file có sẵn. Hai loại số này cho biết chi phí của từng bước, không nên cộng hay so trực tiếp như cùng một phép đo.
 - Blob chỉ đo với file khoảng 0.06–2.5 MB. Với file lớn hơn nhiều, băng thông sẽ quan trọng hơn độ trễ, và tỉ lệ chênh lệch giữa hai nơi gọi có thể khác.
